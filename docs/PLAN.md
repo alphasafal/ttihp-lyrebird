@@ -117,7 +117,7 @@ for" is a repository where `git log rtl-freeze..HEAD -- src/` is empty and
 | Risk | What to do |
 |---|---|
 | GDS or precheck fails late | Run the flow in week 1 and on every push. Never leave it for the end. |
-| Timing does not close | It did not, the first time: at 16 ns the slow corner failed setup. The program-memory read was moved into a prefetch stage (40% shorter logic path) and the target set to 20 ns. Check the slack in every run. |
+| Timing does not close | It did not, at first: 16 ns failed at the slow corner, and a prefetch stage that fixed the logic depth could not be routed. Target now 30 ns. Room to win back speed in week 2: an SRAM or latch memory with shorter wires. Check the slack in every run. |
 | Scope creep | The freeze date. Features that are not in by December 23 are not in. |
 | USB firmware does not fit | Decide the memory size in week 2. |
 | A bug the tests do not see | Mutation testing: every new feature gets mutants; a surviving mutant is a missing test. |

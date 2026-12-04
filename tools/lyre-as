@@ -14,7 +14,7 @@ from lyre.isa import AW
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("source", nargs="+")
 ap.add_argument("-o", "--output", help="hex file (one word per line)")
-ap.add_argument("--clock", type=float, default=50e6, help="clock in Hz for the rate report (default 50 MHz)")
+ap.add_argument("--clock", type=float, default=33e6, help="clock in Hz for the rate report (default 33 MHz)")
 args = ap.parse_args()
 
 image = []

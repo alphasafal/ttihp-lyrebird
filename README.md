@@ -31,19 +31,20 @@ clk/2; on the RTL it is tested at 115200 baud and at clk/16.
 
 ## Status (December 4, 2026)
 
-Working in simulation. The first Tiny Tapeout layout run (December 4) routed the whole
-design cleanly (DRC and LVS clean) but missed setup timing at the slow corner at 60 MHz. The
-program-memory read has since been moved into a prefetch stage and the target set to 50 MHz;
-the layout is being re-run. **Not yet on hardware.** See `docs/PLAN.md` for what is left.
+Working in simulation. Two Tiny Tapeout layout runs so far (see `docs/verification.md`,
+"Layout runs"): the first routed cleanly (DRC and LVS clean) but missed setup timing at the
+slow corner at 62.5 MHz; a faster fetch stage then could not be routed. This version is the
+first design with the timing target moved to 33 MHz at the worst-case corner.
+**Not yet on hardware.** See `docs/PLAN.md` for what is left.
 
 | | |
 |---|---|
 | Engines | 4, running concurrently, 128 shared program words |
 | Firmware so far | UART TX (8 words), UART RX (9), SPI controller in modes 0-3 (13), I2C controller with clock stretching (55), CRC-16 (17), pin turnaround (17) |
 | All four protocols at once | 85 of 128 words |
-| Tests | 9 RTL tests and 9 model tests pass; RTL and golden model compared on every clock (about 650,000 per run); 171/171 coverage bins; 34 of 35 planted bugs caught and the other one has no observable effect; timing guarantee proved for all programs |
-| Size (Yosys estimate) | 19,176 cells, 3,334 flip-flops, 0.43 mm2 of cells = 35% of the 8x4 tile (42% after layout buffering, first run) |
-| Speed | target 50 MHz at the slow corner. Longest logic path 5.8 ns at the slow corner before wiring (Yosys/ABC estimate) |
+| Tests | 9 RTL tests and 9 model tests pass; RTL and golden model compared on every clock (about 660,000 per run); 171/171 coverage bins; 34 of 35 planted bugs caught and the other one has no observable effect; timing guarantee proved for all programs |
+| Size | 17,189 cells, 3,270 flip-flops, 0.41 mm2 of cells (Yosys estimate) = 33% of the 8x4 tile; 42% utilisation after layout (first run) |
+| Speed | 33 MHz signed off at the slow corner (1.08 V, 125 C); the first layout run met 62.5 MHz at the typical corner (1.2 V, 25 C) |
 
 ## Try it
 

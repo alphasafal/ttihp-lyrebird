@@ -43,7 +43,7 @@ class Env:
         s._fresh(*models)
         d = s.dut
         d.ena.value, d.rst_n.value, d.ui_in.value, d.uio_ext.value = 1, 0, s.pads.ui, 0xFF
-        cocotb.start_soon(Clock(d.clk, 20, unit="ns").start())
+        cocotb.start_soon(Clock(d.clk, 30, unit="ns").start())
         cocotb.start_soon(s._loop())
         await s.wait(12)
         return s
@@ -195,17 +195,17 @@ async def test_host_port(dut):
     assert await env.pop(0) is None
     # Reading program memory borrows engine 0's fetch port, so it is only valid while engine 0
     # is stopped. If the host does it anyway the engine must not notice (lock-step checks that).
-    await env.load(assemble("top: addi r0, 1\n xor r1, r0\n jmp top")[0])
-    await env.wr(R_CTRL, 1)
+    await env.load(assemble("top: addi r0, 1\n xor r1, r0\n addi r2, 1\n addi r3, 2\n jmp top")[0])
+    await env.setup(0, 0, 0)                                 # undo the register tests above
     await env.rd(0x20, 4, space=SP_PROG)
     assert (await env.rd(R_CTRL))[0] & 1
 
 
 @cocotb.test()
 async def test_uart(dut):
-    """UART TX and RX at 115200 baud (50 MHz clock) and at clk/16, cycle-exact bit timing."""
+    """UART TX and RX at 115200 baud (33 MHz clock) and at clk/16, cycle-exact bit timing."""
     env = await Env(dut).start()
-    for div in (434, 16):
+    for div in (286, 16):
         mon, drv = UartMon(("uo", 4), div), UartDrv(("ui", 3), div)
         await env.restart(mon, drv)
         image, entry = link({"tx": FW("uart_tx"), "rx": FW("uart_rx")})
@@ -254,7 +254,7 @@ async def test_i2c(dut):
     tgt = I2cTarget(("uio", 6), ("uio", 7), 0x50, stretch=97)
     env = await Env(dut).start(tgt)
     await env.load(assemble(FW("i2c_ctrl"))[0])
-    await env.setup(3, 0, 31, ins=(UIO(7), UIO(6), 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})  # 391 kHz at 50 MHz
+    await env.setup(3, 0, 20, ins=(UIO(7), UIO(6), 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})  # 393 kHz at 33 MHz
 
     async def i2c(cmd, data=None):
         await env.push(3, cmd, *([] if data is None else [data]))
@@ -288,7 +288,7 @@ async def test_all_protocols_at_once(dut):
     await env.setup(0, entry["tx"], div - 1, oinit=1, pins={4: 0})
     await env.setup(1, entry["rx"], div - 1, ins=(UI(3), 0, 0, 0))
     await env.setup(2, entry["spi"], 5, ins=(UIO(2), 0, 0, 0), oinit=4, pins={8: 2, 9: 0, 11: 1})
-    await env.setup(3, entry["i2c"], 31, ins=(UIO(7), UIO(6), 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})
+    await env.setup(3, entry["i2c"], 20, ins=(UIO(7), UIO(6), 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})
     drv.send(0x31, 0x32, 0x33)                               # arrives while everything else runs
     await env.push(0, 0x4C, 0x59)
     await env.push(2, 3, 0x9F, 0x00, 0x00)
@@ -387,11 +387,11 @@ async def test_host_races(dut):
     #    clock an instruction is fetched, executed, jumped to, or (in reset) loaded from ENTRY.
     #    Lock-step checks every engine against the model, which simply reads mem[pc].
     await env.restart()
-    loop = assemble("top: addi r0, 1\n xor r1, r0\n addi r2, 3\n jmp top")[0]
-    alt = assemble("top: addi r0, -1\n or r1, r0\n addi r2, 5\n jmp top")[0]
+    loop = assemble("top: addi r0, 1\n @ xor r1, r0\n addi r2, 3\n jmp top")[0]   # '@': stalls too
+    alt = assemble("top: addi r0, -1\n @ or r1, r0\n addi r2, 5\n jmp top")[0]
     await env.load(loop + loop + loop + loop)
     for e in range(4):
-        await env.setup(e, 4 * e, 0)
+        await env.setup(e, 4 * e, (0, 3, 17, 60)[e])
     for i in range(80):
         a = random.randrange(16)
         await env.wr(a, random.choice((loop, alt))[a % 4], space=SP_PROG)
@@ -400,7 +400,13 @@ async def test_host_races(dut):
             await env.wr(e << 4 | R_CTRL, 2)
             await env.wr(4 * e + random.randrange(3), alt[random.randrange(3)], space=SP_PROG)
             await env.wr(e << 4 | R_CTRL, 1)
-    assert env.core is None or env.checked > 0
+    # The word at pc of a stopped engine is replaced, then single-stepped: the new one runs.
+    await env.wr(0 << 4 | R_CTRL, 0)
+    pc = (await env.rd(R_CTRL))[0] >> 8
+    await env.wr(pc, assemble("ldi r3, 0xA5")[0][0], space=SP_PROG)
+    await env.wr(R_CTRL, 4)
+    await env.wait(4)
+    assert (await env.rd(R_R0 + 3))[0] == 0xA5
 
 
 # ---------------------------------------------------------------- functional coverage

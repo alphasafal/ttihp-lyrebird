@@ -15,14 +15,9 @@ module lyre_unit #(
     input  wire [3:0]    ra,
     input  wire [15:0]   wd,
     output reg  [15:0]   rd,
-    // program memory: two read ports and the host's write port
-    output wire [AW-1:0] a_seq,    // pc + 1
-    output wire [AW-1:0] a_tgt,    // jump target, or ENTRY while in reset
-    input  wire [15:0]   d_seq,
-    input  wire [15:0]   d_tgt,
-    input  wire          pw,
-    input  wire [AW-1:0] pwa,
-    input  wire [15:0]   pwd,
+    // program memory
+    output wire [AW-1:0] pc,
+    input  wire [15:0]   ir,
     // pins and flags
     input  wire [31:0]   insrc,
     output wire [3:0]    out,
@@ -42,8 +37,6 @@ module lyre_unit #(
 
   wire        w_ctrl = wr & (ra == 4'd0);
   wire        w_fifo = wr & (ra == 4'd6);
-  wire [AW-1:0] pc;
-  wire        adv, jmp;
   wire        halt, c, late, tx_ne, tx_nf, rx_ne, rx_nf, tx_pop, rx_push;
   wire [7:0]  tx_data, rx_data, rx_head;
   wire [2:0]  tx_n, rx_n;
@@ -68,20 +61,6 @@ module lyre_unit #(
       endcase
     end
 
-  // Fetch. The instruction for the next clock is read one clock early from both possible
-  // successors (pc + 1 and the jump target), so the memory read runs in parallel with
-  // execution instead of before it. A host write to an address being fetched is forwarded.
-  // Architecturally nothing changes: the engine still sees mem[pc] on every clock.
-  reg  [15:0] ir;
-  assign a_seq = pc + 1'b1;
-  assign a_tgt = erst ? entry : ir[AW-1:0];
-  wire [15:0] f_cur = (pw & (pwa == pc))    ? pwd : ir;
-  wire [15:0] f_seq = (pw & (pwa == a_seq)) ? pwd : d_seq;
-  wire [15:0] f_tgt = (pw & (pwa == a_tgt)) ? pwd : d_tgt;
-  always @(posedge clk or negedge rst_n)
-    if (!rst_n) ir <= 16'd0;
-    else ir <= (erst | (adv & jmp)) ? f_tgt : adv ? f_seq : f_cur;
-
   lyre_fifo tx (.clk(clk), .rst_n(rst_n), .clr(erst), .push(w_fifo), .pop(tx_pop),
                 .din(wd[7:0]), .dout(tx_data), .ne(tx_ne), .nf(tx_nf), .level(tx_n));
   lyre_fifo rx (.clk(clk), .rst_n(rst_n), .clr(erst), .push(rx_push), .pop(pop & (ra == 4'd6)),
@@ -93,7 +72,7 @@ module lyre_unit #(
       .p_we(wr & (ra == 4'd2)), .p_wd(wd), .ir(ir), .in(in),
       .tx_data(tx_data), .tx_ne(tx_ne), .tx_pop(tx_pop),
       .rx_nf(rx_nf), .rx_push(rx_push), .rx_data(rx_data),
-      .f_clr(f_clr), .f_set(f_set), .f_tgl(f_tgl), .halt(halt), .adv(adv), .jmp(jmp),
+      .f_clr(f_clr), .f_set(f_set), .f_tgl(f_tgl), .halt(halt),
       .pc(pc), .out(out), .oe(oe), .p(p), .t(t), .regs(regs), .c(c), .late(late), .dbg(edbg));
 
   wire [7:0] pc8 = {{(8 - AW) {1'b0}}, pc};

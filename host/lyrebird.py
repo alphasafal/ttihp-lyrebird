@@ -7,7 +7,7 @@ Copy this file and uart_tx.hex to the board, then in the REPL:
     import lyrebird
     ly = lyrebird.Lyrebird()                          # select, clock, reset, check the ID
     ly.load(lyrebird.read_hex("uart_tx.hex"))
-    ly.engine(0, period=433, oinit=1, pins={4: 0})    # 115200 baud TX on uo_out[4]
+    ly.engine(0, period=285, oinit=1, pins={4: 0})    # 115200 baud TX on uo_out[4]
     ly.send(0, b"hello\\r\\n")
 """
 import time
@@ -21,7 +21,7 @@ def read_hex(path):
     return [int(l, 16) for l in open(path) if l.strip()]
 
 class Lyrebird:
-    def __init__(s, clock_hz=50_000_000, sck_hz=1_000_000):
+    def __init__(s, clock_hz=33_000_000, sck_hz=1_000_000):
         s.tt = DemoBoard.get()
         s.tt.shuttle.tt_um_alphasafal_lyrebird.enable()
         s.tt.ui_in.value = 0b1001                     # host CSn and UART RX (ui_in[3]) idle high

@@ -23,8 +23,8 @@ def setup(b, e, entry, period, ins=(0, 0, 0, 0), od=0, oinit=0, presc=0, pins=()
     b.wr(base | R_CTRL, 1)                              # run
 
 def test_uart_tx_exact_timing():
-    # clocks per bit, prescaler. 434 = 115200 baud at 50 MHz; the last one is 250 baud.
-    for div, presc in ((2, 0), (16, 0), (434, 0), (32, 3), (200000, 3)):
+    # clocks per bit, prescaler. 286 = 115200 baud at 33 MHz; the last one is 165 baud.
+    for div, presc in ((2, 0), (16, 0), (286, 0), (32, 3), (200000, 3)):
         mon = UartMon(("uo", 4), div)
         b = Bench(mon)
         b.load(assemble(FW("uart_tx"))[0])
@@ -35,7 +35,7 @@ def test_uart_tx_exact_timing():
         assert mon.bytes == data and mon.exact and not mon.errors and not b.chip.u[0].late
 
 def test_uart_rx():
-    for div in (4, 16, 434):
+    for div in (4, 16, 286):
         drv = UartDrv(("ui", 3), div)
         b = Bench(drv)
         b.load(assemble(FW("uart_rx"))[0])

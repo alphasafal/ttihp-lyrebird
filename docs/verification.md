@@ -1,6 +1,6 @@
 # Verification
 
-State of this document: results of the runs made on December 3, 2026 with the tools named
+State of this document: results of the runs made on December 3-4, 2026 with the tools named
 below. Re-run the commands to reproduce them; update the numbers whenever the RTL changes.
 
 ## The approach in five layers
@@ -116,13 +116,13 @@ Python 3.13.
 |---|---|
 | Lint | Verilator `-Wall`: clean |
 | Firmware on the golden model | 9 of 9 tests pass. UART TX bit-exact at 2, 16, 32 (prescaled), 521 and 200,000 clocks per bit; UART RX including a dropped bad frame; SPI modes 0-3; I2C write, repeated start, read, NAK, absent device, with and without clock stretching; pin turnaround; CRC-16/USB check value 0xB4C8; deadline bound |
-| RTL suite | 9 of 9 tests pass (81 s) |
-| Lock-step | about 650,000 clocks in one run of the suite, every engine compared on every clock, no mismatch. The random test alone: 348,069 clocks, 142,428 instructions executed. Seeds 1-4 of the random test were also run during development, each about 330,000 clocks |
+| RTL suite | 9 of 9 tests pass (about 100 s) |
+| Lock-step | about 660,000 clocks in one run of the suite, every engine compared on every clock, no mismatch. The random test alone: 348,069 clocks, 142,428 instructions executed. Seeds 1-4 of the random test were also run during development, each about 330,000 clocks |
 | Functional coverage | 171 of 171 bins |
 | Mutation testing | 35 mutants, full campaign on the final code: 34 killed, 0 survived, 1 equivalent (a redundant guard in the FIFO: nothing in the design can pop an empty FIFO) |
 | Formal, all programs | 10 assertions in `lyre_engine`: bounded check to depth 12 and induction (k = 2) both pass |
 | Formal, UART TX firmware | PERIOD = 1 to depth 36 (4 min) and PERIOD = 2 to depth 46 (13 min): pass for all 256 bytes and all arrival times in the window; cover reached (a complete frame by step 27) |
-| Synthesis (Yosys, IHP sg13cmos5l typical) | 17,234 cells, 3,270 flip-flops, no latches, 0.406 mm2 of cells = 33% of the 1724 x 711 um tile; longest logic path about 6.2 ns before wiring (ABC estimate) |
+| Synthesis (Yosys, IHP sg13cmos5l) | 17,189 cells, 3,270 flip-flops, no latches, 0.406 mm2 of cells = 33% of the 1724 x 711 um tile; longest logic path 6.2 ns (typical) and 9.7 ns (slow corner) before wiring (ABC estimates). Layout results below |
 | Gate level | all 8 pin-level tests pass on the Yosys netlist with the IHP cell models |
 
 ### What mutation testing changed
@@ -148,6 +148,22 @@ Mutation testing earned its place three times in one day, and the history is wor
 
 The general lesson for the rest of the project: a mutant killed only by the random test is
 not safely killed until the coverage model has a bin that explains why.
+
+## Layout runs (Tiny Tapeout GDS action, LibreLane, IHP sg13cmos5l, 8x4 tiles)
+
+| Run | Design | Result |
+|---|---|---|
+| 1 (Dec 4, 3 h 40 min) | as above, `CLOCK_PERIOD` 16 ns | Placed and routed: 42% utilisation, 65% global-routing demand, routing DRC, Magic DRC and LVS clean, no hold violations. **Failed: setup violations at the slow corner** (1.08 V, 125 C). Typical and fast corners met timing at 62.5 MHz. Max-slew and max-capacitance warnings at all corners. |
+| 2 (Dec 4, 45 min) | fetch both successors one clock early (two memory read ports per engine), 20 ns | Logic depth at the slow corner fell from 9.7 to 5.8 ns (Yosys/ABC estimate), but the extra read ports took wire length from 4.3 m to 7.4 m and routing demand to 116% (Metal3 168%). **Failed: detailed routing could not connect the design.** |
+| 3 | design of run 1, `CLOCK_PERIOD` 30 ns | RUN3_RESULT |
+
+What the runs taught us: the clock is set by one loop, "read the 128-word program memory,
+execute, choose the next pc", and in flip-flop memory the wires of that read dominate.
+Breaking the loop with more read ports costs more routing than the 8x4 tile has. The way to
+win speed back is a denser memory with shorter wires (latches or an SRAM macro), not more
+ports. The prefetch work is not lost: its tests (host writes landing on the clock an
+instruction is fetched, executed, or stalled on) stay in the suite, and they found two weak
+spots in the existing tests along the way.
 
 ## What is not verified
 

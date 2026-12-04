@@ -33,6 +33,8 @@ module lyre_engine #(
     output wire [7:0]    f_set,
     output wire [7:0]    f_tgl,
     output wire          halt,
+    output wire          adv,       // an instruction executes on this clock
+    output wire          jmp,       // ... and it jumps to ir[AW-1:0]
     output reg  [AW-1:0] pc,
     output reg  [3:0]    out,
     output reg  [3:0]    oe,
@@ -155,6 +157,8 @@ module lyre_engine #(
     endcase
   end
 
+  assign adv     = exec;
+  assign jmp     = taken;
   assign tx_pop  = exec & is_fifo & ~f_push & tx_ne;
   assign rx_push = exec & is_fifo & f_push & rx_nf;
   assign rx_data = a[7:0];

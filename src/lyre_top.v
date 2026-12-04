@@ -60,13 +60,15 @@ module lyre_top #(
       if (g < N) begin : on
         wire          sel = h_space & (h_addr[7:4] == g);
         wire          run;
-        wire [AW-1:0] pc;
-        // engine 0 lends its fetch port to the host for program read-back while it is stopped
-        wire [AW-1:0] fa = (g == 0 && h_progrd && !run) ? h_addr[AW-1:0] : pc;
+        wire [AW-1:0] a_seq, a_tgt;
+        // engine 0 lends its sequential read port to the host for read-back while stopped
+        wire [AW-1:0] fa = (g == 0 && h_progrd && !run) ? h_addr[AW-1:0] : a_seq;
         wire [15:0]   ir = mem[fa];
         lyre_unit #(.AW(AW)) unit (
             .clk(clk), .rst_n(rst_n), .wr(h_wr & sel), .pop(h_pop & sel), .ra(h_addr[3:0]),
-            .wd(h_wdata), .rd(rd_all[16*g+:16]), .pc(pc), .ir(ir), .insrc(insrc),
+            .wd(h_wdata), .rd(rd_all[16*g+:16]), .a_seq(a_seq), .a_tgt(a_tgt),
+            .d_seq(ir), .d_tgt(mem[a_tgt]), .pw(h_wr & ~h_space), .pwa(h_addr[AW-1:0]),
+            .pwd(h_wdata), .insrc(insrc),
             .out(out_all[4*g+:4]), .oe(oe_all[4*g+:4]), .od(od_all[4*g+:4]),
             .f_clr(fclr_all[8*g+:8]), .f_set(fset_all[8*g+:8]), .f_tgl(ftgl_all[8*g+:8]),
             .run(run), .dbg(dbg[144*g+:144]));

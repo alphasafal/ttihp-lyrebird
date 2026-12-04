@@ -32,15 +32,15 @@ Full documentation: `docs/architecture.md` (design and register map) and `docs/i
 
 ## How to test
 
-1. Reset the chip (`rst_n` low for a few clocks) and supply a clock (60 MHz on the demo board).
+1. Reset the chip (`rst_n` low for a few clocks) and supply a clock (50 MHz is the sign-off target).
 2. Talk to the host port: SPI mode 0, MSB first, `ui[0]` = CSn, `ui[1]` = SCK, `ui[2]` = MOSI,
    `uo[3]` = MISO, SCK at most clk/8. A frame is a command byte (bit 7 = write, bit 0 = 1 for
    registers, 0 for program memory), an address byte, then 16-bit words.
 3. Read register 0x51: it returns 0x4C59 ("LY").
 4. Load a program, for example the UART transmitter (`python3 tools/lyre-as fw/uart_tx.s` prints the
    words), into program memory from address 0.
-5. Configure engine 0: PERIOD (register 2) = clk/baud - 1, e.g. 520 for 115200 baud at
-   60 MHz; INSEL2 (register 5) = 0x1000 so the output idles high; PINMAP 4 (register 0x44)
+5. Configure engine 0: PERIOD (register 2) = clk/baud - 1, e.g. 433 for 115200 baud at
+   50 MHz; INSEL2 (register 5) = 0x1000 so the output idles high; PINMAP 4 (register 0x44)
    = 0x01 to put engine 0 slot 0 on `uo[4]`; CTRL (register 0) = 1 to run.
 6. Write bytes to register 6 (the FIFO): they appear on `uo[4]` as 8N1 UART frames.
 

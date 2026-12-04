@@ -81,8 +81,8 @@ model changes in the same commit as the RTL.
 1. USB low-speed device (a HID keyboard is the classic demo): NRZI and bit stuffing in
    firmware, CRC with `lfsr`, clock recovery by re-phasing on every edge, differential pair
    with the pin-invert bit.
-2. 10BASE-T transmit of one UDP packet: Manchester at PERIOD = 2 is exactly 10 Mbit/s at
-   60 MHz.
+2. 10BASE-T transmit of one UDP packet: Manchester is exactly 10 Mbit/s with the clock at
+   40 MHz (PERIOD = 1); the demo board can set any clock up to the chip's limit.
 3. More firmware proofs in `formal/` (UART RX, SPI).
 4. **December 23: tag `rtl-freeze`.** After this tag `src/` does not change except for bugs.
 
@@ -117,7 +117,7 @@ for" is a repository where `git log rtl-freeze..HEAD -- src/` is empty and
 | Risk | What to do |
 |---|---|
 | GDS or precheck fails late | Run the flow in week 1 and on every push. Never leave it for the end. |
-| Timing does not close at 60 MHz | Look at the slack in every run. The pre-layout estimate has margin; if it goes wrong, the fetch path (program memory read) is the place to look. |
+| Timing does not close | It did not, the first time: at 16 ns the slow corner failed setup. The program-memory read was moved into a prefetch stage (40% shorter logic path) and the target set to 20 ns. Check the slack in every run. |
 | Scope creep | The freeze date. Features that are not in by December 23 are not in. |
 | USB firmware does not fit | Decide the memory size in week 2. |
 | A bug the tests do not see | Mutation testing: every new feature gets mutants; a surviving mutant is a missing test. |

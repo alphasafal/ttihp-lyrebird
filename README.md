@@ -29,10 +29,12 @@ bit:  @ sho   r0, lsb, 0      ; one data bit per tick
 That is a complete UART transmitter. On the golden model it is bit-exact from 300 baud to
 clk/2; on the RTL it is tested at 115200 baud and at clk/16.
 
-## Status (December 3, 2026)
+## Status (December 4, 2026)
 
-Working in simulation. **Not yet run through the Tiny Tapeout GDS flow, not yet on hardware.**
-See `docs/PLAN.md` for what is left and in what order.
+Working in simulation. The first Tiny Tapeout layout run (December 4) routed the whole
+design cleanly (DRC and LVS clean) but missed setup timing at the slow corner at 60 MHz. The
+program-memory read has since been moved into a prefetch stage and the target set to 50 MHz;
+the layout is being re-run. **Not yet on hardware.** See `docs/PLAN.md` for what is left.
 
 | | |
 |---|---|
@@ -40,8 +42,8 @@ See `docs/PLAN.md` for what is left and in what order.
 | Firmware so far | UART TX (8 words), UART RX (9), SPI controller in modes 0-3 (13), I2C controller with clock stretching (55), CRC-16 (17), pin turnaround (17) |
 | All four protocols at once | 85 of 128 words |
 | Tests | 9 RTL tests and 9 model tests pass; RTL and golden model compared on every clock (about 650,000 per run); 171/171 coverage bins; 34 of 35 planted bugs caught and the other one has no observable effect; timing guarantee proved for all programs |
-| Size (Yosys estimate) | 17,234 cells, 3,270 flip-flops, 0.41 mm2 of cells = 33% of the 8x4 tile |
-| Speed (pre-layout estimate) | longest logic path about 6.2 ns at the typical corner without wires; target 60 MHz |
+| Size (Yosys estimate) | 19,176 cells, 3,334 flip-flops, 0.43 mm2 of cells = 35% of the 8x4 tile (42% after layout buffering, first run) |
+| Speed | target 50 MHz at the slow corner. Longest logic path 5.8 ns at the slow corner before wiring (Yosys/ABC estimate) |
 
 ## Try it
 

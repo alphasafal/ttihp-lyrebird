@@ -70,6 +70,7 @@ sh syn/run.sh <sg13cmos5l typ .lib> 7 4       # area estimate (needs yosys and t
 | `fw/` | protocol firmware |
 | `test/` | cocotb tests, model-only tests, mutation testing |
 | `formal/` | proofs |
+| `host/lyrebird.py` | MicroPython driver for the Tiny Tapeout demo board (not yet tried on hardware) |
 | `syn/` | synthesis script for the area estimate |
 
 ## Pins

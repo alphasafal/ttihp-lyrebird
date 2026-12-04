@@ -1,42 +1,94 @@
-![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
+![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg)
 
-# Tiny Tapeout Verilog Project Template
+# Lyrebird: a time-triggered protocol emulator
 
-- [Read the documentation for project](docs/info.md)
+An entry for the [Jane Street Protocol Emulator ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/),
+built on the Tiny Tapeout IHP template (IHP 130 nm CMOS5L, 8x4 tiles).
+
+A lyrebird imitates any sound it hears. This chip imitates any wire protocol it is given:
+four small processors read pins, write pins and keep time, so UART, SPI, I2C and whatever
+comes next are short programs, loaded after fabrication.
+
+**The idea.** Any instruction can be pinned to the engine's bit clock with `@`. Pinned
+instructions run exactly one bit period apart; the code between them is free to branch and
+compute without moving an edge. Receivers re-phase the same clock from an input edge with one
+instruction. Whether a program can keep up is checked three ways that agree: by the assembler
+(static bound), by a LATE flag in the chip, and by a proof that holds for every program.
+
+```
+        drv   0
+loop:   pull  r0              ; wait for a byte from the host
+      @ clr   0               ; start bit, on the tick
+        ldi   r1, 8
+bit:  @ sho   r0, lsb, 0      ; one data bit per tick
+        djnz  r1, bit
+      @ set   0               ; stop bit
+        jmp   loop
+```
+
+That is a complete UART transmitter. On the golden model it is bit-exact from 300 baud to
+clk/2; on the RTL it is tested at 115200 baud and at clk/16.
+
+## Status (December 3, 2026)
+
+Working in simulation. **Not yet run through the Tiny Tapeout GDS flow, not yet on hardware.**
+See `docs/PLAN.md` for what is left and in what order.
+
+| | |
+|---|---|
+| Engines | 4, running concurrently, 128 shared program words |
+| Firmware so far | UART TX (8 words), UART RX (9), SPI controller in modes 0-3 (13), I2C controller with clock stretching (55), CRC-16 (17), pin turnaround (17) |
+| All four protocols at once | 85 of 128 words |
+| Tests | 9 RTL tests and 9 model tests pass; RTL and golden model compared on every clock (about 650,000 per run); 171/171 coverage bins; 34 of 35 planted bugs caught and the other one has no observable effect; timing guarantee proved for all programs |
+| Size (Yosys estimate) | 17,234 cells, 3,270 flip-flops, 0.41 mm2 of cells = 33% of the 8x4 tile |
+| Speed (pre-layout estimate) | longest logic path about 6.2 ns at the typical corner without wires; target 60 MHz |
+
+## Try it
+
+```sh
+pip install -r test/requirements.txt          # cocotb, pytest
+sudo apt-get install iverilog                 # RTL simulator
+
+python3 test/test_model.py                    # firmware on the golden model, under a minute
+cd test && make -B && cd ..                   # RTL in lock-step with the golden model, ~2 min
+python3 test/mutate.py                        # mutation testing, ~25 min
+sh formal/run.sh                              # proofs (needs yosys, yosys-smtbmc, z3), ~20 min
+python3 tools/lyre-as fw/i2c_ctrl.s           # assemble: listing and deadline report
+sh syn/run.sh <sg13cmos5l typ .lib> 7 4       # area estimate (needs yosys and the IHP PDK)
+```
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `docs/architecture.md` | the design, the host port, the register map, known limits |
+| `docs/isa.md` | instruction set and assembler reference |
+| `docs/verification.md` | how it is verified, results, what is not verified, AI usage |
+| `docs/PLAN.md` | the plan to the January 18 deadline |
+| `src/` | RTL (about 650 lines of Verilog) |
+| `tools/lyre/` | assembler with deadline analysis, golden model, device models |
+| `fw/` | protocol firmware |
+| `test/` | cocotb tests, model-only tests, mutation testing |
+| `formal/` | proofs |
+| `syn/` | synthesis script for the area estimate |
+
+## Pins
+
+| Pin | Use |
+|---|---|
+| `ui[0]`, `ui[1]`, `ui[2]`, `uo[3]` | host port: CSn, SCK, MOSI, MISO (SPI mode 0) |
+| `ui[3]`-`ui[7]` | inputs, any engine |
+| `uo[0]`-`uo[2]`, `uo[4]`-`uo[7]` | outputs, any engine |
+| `uio[0]`-`uio[7]` | bidirectional, any engine; push-pull or open-drain |
+
+By convention the examples use the Tiny Tapeout pinouts: UART RX on `ui[3]`, TX on `uo[4]`;
+SPI on `uio[0..3]` (CS, MOSI, MISO, SCK); I2C on `uio[6]` (SCL) and `uio[7]` (SDA).
 
 ## What is Tiny Tapeout?
 
-Tiny Tapeout is an educational project that aims to make it easier and cheaper than ever to get your digital and analog designs manufactured on a real chip.
+Tiny Tapeout is an educational project that makes it easier and cheaper to get digital and
+analog designs manufactured on a real chip. To learn more, visit https://tinytapeout.com.
 
-To learn more and get started, visit https://tinytapeout.com.
+## License
 
-## Set up your Verilog project
-
-1. Add your Verilog files to the `src` folder.
-2. Edit the [info.yaml](info.yaml) and update information about your project, paying special attention to the `source_files` and `top_module` properties. If you are upgrading an existing Tiny Tapeout project, check out our [online info.yaml migration tool](https://tinytapeout.github.io/tt-yaml-upgrade-tool/).
-3. Edit [docs/info.md](docs/info.md) and add a description of your project.
-4. Adapt the testbench to your design. See [test/README.md](test/README.md) for more information.
-
-The GitHub action will automatically build the ASIC files using [LibreLane](https://www.zerotoasiccourse.com/terminology/librelane/).
-
-## Enable GitHub actions to build the results page
-
-- [Enabling GitHub Pages](https://tinytapeout.com/faq/#my-github-action-is-failing-on-the-pages-part)
-
-## Resources
-
-- [FAQ](https://tinytapeout.com/faq/)
-- [Digital design lessons](https://tinytapeout.com/digital_design/)
-- [Learn how semiconductors work](https://tinytapeout.com/siliwiz/)
-- [Join the community](https://tinytapeout.com/discord)
-- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
-
-## What next?
-
-- [Submit your design to the next shuttle](https://app.tinytapeout.com/).
-- Edit [this README](README.md) and explain your design, how it works, and how to test it.
-- Share your project on your social network of choice:
-  - LinkedIn [#tinytapeout](https://www.linkedin.com/search/results/content/?keywords=%23tinytapeout) [@TinyTapeout](https://www.linkedin.com/company/100708654/)
-  - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
-  - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
-  - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
+Apache-2.0, see `LICENSE`.

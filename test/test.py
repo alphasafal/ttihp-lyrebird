@@ -1,40 +1,534 @@
-# SPDX-FileCopyrightText: © 2024 Tiny Tapeout
 # SPDX-License-Identifier: Apache-2.0
+"""RTL tests for Lyrebird.
 
+Two independent checks run at once:
+  1. Protocol level: the chip talks to independent device models (lyre/models.py).
+  2. Clock level:   the golden model (lyre/sim.py) runs in lock-step with the RTL and every
+     architectural register of every engine is compared after every clock edge.
+In gate-level simulation the internals are not visible, so only check 1 runs.
+"""
+import collections, itertools, os, random
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles
+from cocotb.triggers import FallingEdge
+
+from lyre.isa import *
+from lyre.isa import OPS, MISC, ALU, SRC, EVT, SACT
+from lyre.asm import assemble, link, min_period
+from lyre.sim import Chip
+from lyre.models import Pads, UartMon, UartDrv, SpiTarget, I2cTarget
+
+from pathlib import Path
+FW = lambda n: (Path(__file__).resolve().parent.parent / "fw" / (n + ".s")).read_text()
+CS, SCK, MOSI = ("ui", 0), ("ui", 1), ("ui", 2)
+FIELDS = [("pc", 8), ("r0", 16), ("r1", 16), ("r2", 16), ("r3", 16), ("t", 16), ("p", 16),
+          ("out", 4), ("oe", 4), ("c", 1), ("late", 1), ("stale", 1), ("chain", 1), ("prev", 8),
+          ("cnt", 8), ("step", 1), ("txn", 3), ("rxn", 3), ("run", 1), ("rst", 1)]
+
+
+class Env:
+    """Clock, reset, the outside world, the SPI host and the lock-step golden model."""
+
+    def __init__(s, dut, half=4):
+        s.dut, s.half = dut, half
+        s.core = getattr(dut.user_project, "core", None)       # None in gate-level simulation
+        s.checked, s.cov = 0, None
+        s._fresh()
+
+    def _fresh(s, *models):
+        s.pads, s.models, s.n = Pads(), list(models), 0
+        s.iss = Chip() if s.core is not None else None
+
+    async def start(s, *models):
+        s._fresh(*models)
+        d = s.dut
+        d.ena.value, d.rst_n.value, d.ui_in.value, d.uio_ext.value = 1, 0, s.pads.ui, 0xFF
+        cocotb.start_soon(Clock(d.clk, 16, unit="ns").start())
+        cocotb.start_soon(s._loop())
+        await s.wait(12)
+        return s
+
+    async def restart(s, *models):
+        """Reset the chip (and the golden model) and attach a new set of external devices."""
+        s._fresh(*models)
+        await s.wait(12)
+
+    async def _loop(s):
+        d, c = s.dut, s.core
+        while True:
+            await FallingEdge(d.clk)
+            s.n += 1
+            if s.n <= 6:                                  # hold reset for a few clocks
+                d.rst_n.value = int(s.n == 6)
+                d.ui_in.value, d.uio_ext.value = s.pads.ui, s.pads.ext
+                if s.n < 6:
+                    continue
+            uo, uio_o, uio_oe = int(d.uo_out.value), int(d.uio_out.value), int(d.uio_oe.value)
+            if s.iss and s.n > 6:
+                s._compare(uo, uio_o, uio_oe)
+            s.pads.update(uo, uio_o, uio_oe)
+            for m in s.models:
+                m.step(s.pads)
+            d.ui_in.value, d.uio_ext.value = s.pads.ui, s.pads.ext
+            if s.iss:                                     # mirror the host port's bus activity
+                wr = pop = None
+                if int(c.h_wr.value):
+                    wr = (int(c.h_space.value), int(c.h_addr.value), int(c.h_wdata.value))
+                if int(c.h_pop.value):
+                    pop = int(c.h_addr.value)
+                before = [(u.out, u.oe) for u in s.iss.u]
+                s.iss.step(s.pads.ui, s.pads.uio_in(), wr, pop, miso=uo >> 3 & 1)
+                if s.cov is not None:
+                    for u, w, pre in zip(s.iss.u, s.iss.executed, before):
+                        s.cov.update(bins(w, u, pre) if w is not None else [])
+                        s.cov.update([("tx level", len(u.tx)), ("rx level", len(u.rx)), ("late", u.late)])
+
+    def _compare(s, uo, uio_o, uio_oe):
+        """RTL state after the last clock edge must equal the golden model's."""
+        dbg, bad = int(s.core.dbg.value), []
+        for e, u in enumerate(s.iss.u):
+            exp = u.state()
+            exp.update(r0=u.r[0], r1=u.r[1], r2=u.r[2], r3=u.r[3], run=u.run, rst=u.rst)
+            v = dbg >> (144 * e)
+            for name, width in FIELDS:
+                got, v = v & ((1 << width) - 1), v >> width
+                if got != exp[name]:
+                    bad.append(f"engine {e} {name}: rtl={got:#x} model={exp[name]:#x}")
+        pads = s.iss.pads()
+        for name, got, exp in (("uo_out", uo & ~8, pads[0]), ("uio_out", uio_o, pads[1]),
+                               ("uio_oe", uio_oe, pads[2]), ("flags", int(s.core.flags.value), s.iss.flags)):
+            if got != exp:
+                bad.append(f"{name}: rtl={got:#x} model={exp:#x}")
+        assert not bad, f"clock {s.n}: RTL and golden model disagree: " + "; ".join(bad)
+        s.checked += 1
+
+    # ------------------------------------------------------------- time
+    async def wait(s, n=1):
+        for _ in range(n):
+            await FallingEdge(s.dut.clk)
+
+    async def until(s, cond, limit=400000):
+        for _ in range(limit):
+            if cond():
+                return
+            await FallingEdge(s.dut.clk)
+        raise AssertionError("timeout waiting for condition")
+
+    # --------------------------------------------------- SPI host port
+    async def xfer(s, tx):
+        p, rx = s.pads, []
+        p.put(CS, 0)
+        await s.wait(s.half)
+        for byte in tx:
+            v = 0
+            for i in range(7, -1, -1):
+                p.put(MOSI, byte >> i & 1); p.put(SCK, 0)
+                await s.wait(s.half)
+                v = v << 1 | (int(s.dut.uo_out.value) >> 3 & 1)
+                p.put(SCK, 1)
+                await s.wait(s.half)
+            rx.append(v)
+        p.put(SCK, 0)
+        await s.wait(s.half)
+        p.put(CS, 1)
+        await s.wait(s.half)
+        return rx
+
+    async def wr(s, addr, *words, space=SP_REG):
+        await s.xfer([0x80 | space, addr] + [b for w in words for b in (w >> 8, w & 255)])
+
+    async def rd(s, addr, n=1, space=SP_REG):
+        r = (await s.xfer([space, addr] + [0] * (2 * n)))[2:]
+        return [r[2 * i] << 8 | r[2 * i + 1] for i in range(n)]
+
+    async def load(s, image, base=0):
+        await s.wr(base, *image, space=SP_PROG)
+
+    async def push(s, e, *data):
+        await s.wr(e << 4 | R_FIFO, *data)
+
+    async def pop(s, e):
+        v = (await s.rd(e << 4 | R_FIFO))[0]
+        return v & 255 if v >> 15 else None
+
+    async def recv(s, e, n, limit=300000):
+        """Pop n bytes from engine e, polling until they arrive (at most `limit` clocks)."""
+        got, start = [], s.n
+        while s.n - start < limit:
+            v = await s.pop(e)
+            if v is not None:
+                got.append(v)
+                if len(got) == n:
+                    return got
+        raise AssertionError(f"timeout waiting for FIFO data from engine {e}: got {got}")
+
+    async def setup(s, e, entry, period, ins=(0, 0, 0, 0), od=0, oinit=0, presc=0, pins=()):
+        """Configure engine e and start it. pins: {output pin index: slot}."""
+        b = e << 4
+        await s.wr(b | R_ENTRY, entry); await s.wr(b | R_PERIOD, period); await s.wr(b | R_PRESC, presc)
+        await s.wr(b | R_INSEL, ins[0] | ins[1] << 5 | ins[2] << 10)
+        await s.wr(b | R_INSEL2, ins[3] | od << 8 | oinit << 12)
+        await s.wr(b | R_CTRL, 2)
+        for pin, slot in dict(pins).items():
+            await s.wr(R_PINMAP + pin, pinmap(e, slot))
+        await s.wr(b | R_CTRL, 1)
+
+
+def rnd(n):
+    return [random.randrange(256) for _ in range(n)]
 
 
 @cocotb.test()
-async def test_project(dut):
-    dut._log.info("Start")
+async def test_host_port(dut):
+    """ID, register read-back, program memory write and read-back."""
+    env = await Env(dut).start()
+    assert await env.rd(R_ID) == [ID]
+    image = [random.randrange(1 << 16) for _ in range(1 << AW)]
+    await env.load(image)
+    assert await env.rd(0, len(image), space=SP_PROG) == image
+    for addr, val in ((R_ENTRY, 0x55), (R_PERIOD, 0xBEEF), (R_PRESC, 0xA5), (R_INSEL, 0x7ABC),
+                      (R_INSEL2, 0x5A1F), (0x30 | R_PERIOD, 0x1234), (R_PINMAP + 9, 0x6B), (R_FLAGS, 0xC3)):
+        await env.wr(addr, val)
+        assert await env.rd(addr) == [val], hex(addr)
+    pins = (await env.rd(R_PINS))[0]
+    assert pins >> 8 == 0xFF and pins & 8                    # pulled-up uio pads, UART RX idle
+    assert await env.pop(0) is None
+    # Reading program memory borrows engine 0's fetch port, so it is only valid while engine 0
+    # is stopped. If the host does it anyway the engine must not notice (lock-step checks that).
+    await env.load(assemble("top: addi r0, 1\n xor r1, r0\n jmp top")[0])
+    await env.wr(R_CTRL, 1)
+    await env.rd(0x20, 4, space=SP_PROG)
+    assert (await env.rd(R_CTRL))[0] & 1
 
-    # Set the clock period to 10 us (100 KHz)
-    clock = Clock(dut.clk, 10, unit="us")
-    cocotb.start_soon(clock.start())
 
-    # Reset
-    dut._log.info("Reset")
-    dut.ena.value = 1
-    dut.ui_in.value = 0
-    dut.uio_in.value = 0
-    dut.rst_n.value = 0
-    await ClockCycles(dut.clk, 10)
-    dut.rst_n.value = 1
+@cocotb.test()
+async def test_uart(dut):
+    """UART TX and RX at 115200 baud (60 MHz clock) and at clk/16, cycle-exact bit timing."""
+    env = await Env(dut).start()
+    for div in (521, 16):
+        mon, drv = UartMon(("uo", 4), div), UartDrv(("ui", 3), div)
+        await env.restart(mon, drv)
+        image, entry = link({"tx": FW("uart_tx"), "rx": FW("uart_rx")})
+        await env.load(image)
+        await env.setup(0, entry["tx"], div - 1, oinit=1, pins={4: 0})   # TX on uo_out[4]
+        await env.setup(1, entry["rx"], div - 1, ins=(UI(3), 0, 0, 0))   # RX on ui_in[3]
+        data = rnd(4)
+        await env.push(0, *data)
+        await env.until(lambda: len(mon.bytes) == 4)
+        assert mon.bytes == data and mon.exact and not mon.errors
+        for x in rnd(3):
+            drv.send(x)
+            assert await env.recv(1, 1) == [x]
+        drv.send(0x42, bad_stop=True)                                    # framing error is dropped
+        await env.until(lambda: drv.idle)
+        await env.wait(2 * div)
+        assert await env.pop(1) is None
+        assert not (await env.rd(R_CTRL))[0] & 0x10, "TX engine missed a deadline"
+        dut._log.info(f"uart div={div}: {env.checked} clocks compared with the golden model")
 
-    dut._log.info("Test project behavior")
 
-    # Set the input values you want to test
-    dut.ui_in.value = 20
-    dut.uio_in.value = 30
+@cocotb.test()
+async def test_spi(dut):
+    """SPI controller in all four modes against an independent SPI peripheral."""
+    env = await Env(dut).start()
+    for mode in range(4):
+        data, reply = rnd(4), rnd(4)
+        tgt = SpiTarget(cs=("uio", 0), sck=("uio", 3), mosi=("uio", 1), miso=("uio", 2), mode=mode, reply=list(reply))
+        await env.restart(tgt)
+        await env.load(assemble(FW("spi_cpha%d" % (mode & 1)))[0])
+        await env.setup(2, 0, 3, ins=(UIO(2), 0, 0, 0), oinit=4 | (mode >> 1) << 1, pins={8: 2, 9: 0, 11: 1})
+        await env.push(2, len(data))
+        got = []
+        for x in data:
+            await env.push(2, x)
+            got += await env.recv(2, 1)
+        await env.wait(40)
+        assert tgt.rx == data and got == reply and tgt.frames == 1, (mode, tgt.rx, data, got, reply)
 
-    # Wait for one clock cycle to see the output values
-    await ClockCycles(dut.clk, 1)
 
-    # The following assersion is just an example of how to check the output values.
-    # Change it to match the actual expected output of your module:
-    assert dut.uo_out.value == 50
+START, NODATA, READ, NAK, STOP = 1, 2, 4, 8, 16
 
-    # Keep testing the module by changing the input values, waiting for
-    # one or more clock cycles, and asserting the expected output values.
+@cocotb.test()
+async def test_i2c(dut):
+    """I2C controller: write, repeated start, read, NAK, clock stretching, absent device."""
+    tgt = I2cTarget(("uio", 6), ("uio", 7), 0x50, stretch=97)
+    env = await Env(dut).start(tgt)
+    await env.load(assemble(FW("i2c_ctrl"))[0])
+    await env.setup(3, 0, 37, ins=(UIO(7), UIO(6), 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})  # 395 kHz
+
+    async def i2c(cmd, data=None):
+        await env.push(3, cmd, *([] if data is None else [data]))
+        return (await env.recv(3, 1))[0]
+
+    assert await i2c(START, 0xA0) == 0
+    assert await i2c(0, 0x10) == 0
+    assert await i2c(0, 0xDE) == 0
+    assert await i2c(STOP, 0xAD) == 0
+    assert await i2c(START, 0xA0) == 0
+    assert await i2c(0, 0x10) == 0
+    assert await i2c(START, 0xA1) == 0
+    assert await i2c(READ) == 0xDE
+    assert await i2c(READ | NAK | STOP) == 0xAD
+    assert await i2c(START | STOP, 0x42 << 1) == 1          # nobody at this address
+    await env.wait(400)
+    assert tgt.mem == {0x10: 0xDE, 0x11: 0xAD} and tgt.starts == 4 and tgt.stops == 3
+
+
+@cocotb.test()
+async def test_all_protocols_at_once(dut):
+    """Four engines, four protocols, one chip: UART TX + UART RX + SPI + I2C concurrently."""
+    div = 64
+    mon, drv = UartMon(("uo", 4), div), UartDrv(("ui", 3), div, gap=div)
+    spi = SpiTarget(cs=("uio", 0), sck=("uio", 3), mosi=("uio", 1), miso=("uio", 2), mode=0, reply=[0xC0, 0xFF, 0xEE])
+    i2c = I2cTarget(("uio", 6), ("uio", 7), 0x50)
+    env = await Env(dut).start(mon, drv, spi, i2c)
+    image, entry = link({"tx": FW("uart_tx"), "rx": FW("uart_rx"), "spi": FW("spi_cpha0"), "i2c": FW("i2c_ctrl")})
+    dut._log.info(f"image: {len(image)} of {1 << AW} words")
+    await env.load(image)
+    await env.setup(0, entry["tx"], div - 1, oinit=1, pins={4: 0})
+    await env.setup(1, entry["rx"], div - 1, ins=(UI(3), 0, 0, 0))
+    await env.setup(2, entry["spi"], 5, ins=(UIO(2), 0, 0, 0), oinit=4, pins={8: 2, 9: 0, 11: 1})
+    await env.setup(3, entry["i2c"], 37, ins=(UIO(7), UIO(6), 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})
+    drv.send(0x31, 0x32, 0x33)                               # arrives while everything else runs
+    await env.push(0, 0x4C, 0x59)
+    await env.push(2, 3, 0x9F, 0x00, 0x00)
+    await env.push(3, START, 0xA0)
+    await env.push(3, STOP, 0x07)
+    assert await env.recv(3, 2) == [0, 0]
+    assert await env.recv(2, 3) == [0xC0, 0xFF, 0xEE] and spi.rx == [0x9F, 0, 0]
+    assert await env.recv(1, 3) == [0x31, 0x32, 0x33]
+    await env.until(lambda: len(mon.bytes) == 2)
+    assert mon.bytes == [0x4C, 0x59] and mon.exact and i2c.ptr == 7
+    for e in range(4):
+        assert not (await env.rd(e << 4 | R_CTRL))[0] & 0x10, f"engine {e} missed a deadline"
+
+
+@cocotb.test()
+async def test_deadline_monitor_and_debug(dut):
+    """The LATE flag agrees with the assembler's static bound; single-step and register read."""
+    src = "top: @ tgl 0\n nop\n nop\n nop\n @ tgl 0\n jmp top"
+    words = assemble(src)[0]
+    bound = min_period(words)[0]
+    assert bound == 3
+    env = await Env(dut).start()
+    await env.load(words)
+    for period, late in ((bound, 0), (bound - 1, 1)):
+        await env.setup(0, 0, period)
+        await env.wait(60)
+        assert (await env.rd(R_CTRL))[0] >> 4 & 1 == late
+    # single-step a small program and watch the registers through the host port
+    await env.load(assemble("ldi r0, 0x12\n ldih r0, 0x34\n mov r1, r0\n addi r1, -1\n swap r2, r1\n halt")[0])
+    await env.wr(R_CTRL, 2)
+    await env.wr(R_CTRL, 0)                                  # out of reset, not running
+    seen = []
+    for _ in range(5):
+        await env.wr(R_CTRL, 4)                              # step
+        seen.append([(await env.rd(R_R0 + i))[0] for i in range(3)])
+    assert seen[-1] == [0x3412, 0x3411, 0x1134], seen
+    assert (await env.rd(R_CTRL))[0] >> 8 == 5
+    await env.wr(R_CTRL, 1)                                  # let it run into the HALT
+    await env.wait(4)
+    ctrl = (await env.rd(R_CTRL))[0]
+    assert ctrl >> 8 == 6 and not ctrl & 1, "HALT must stop the engine after itself"
+
+
+@cocotb.test()
+async def test_pin_turnaround(dut):
+    """One bidirectional pin: drive low, release (pulled high outside), drive again."""
+    env = await Env(dut).start()
+    await env.load(assemble(FW("turnaround"))[0])
+    await env.setup(0, 0, 7, ins=(UIO(5), 0, 0, 0), pins={13: 0})
+    assert await env.recv(0, 3) == [0, 1, 0]
+    assert int(dut.uio_oe.value) >> 5 & 1 and not int(dut.uio_out.value) >> 5 & 1
+
+
+@cocotb.test()
+async def test_host_races(dut):
+    """Two sides touching the same thing on the same clock."""
+    env = await Env(dut).start()
+    # 1. An engine pushes one byte per host poll, one clock later each time, so the push lands
+    #    on every phase of the read frame, including the gap between the host being told
+    #    "empty" and the read being committed. No byte may be lost or repeated.
+    frame = 67 * env.half                                    # clocks one pop() takes
+    await env.load(assemble("top: @ push r0\n addi r0, 1\n jmp top")[0])
+    await env.setup(0, 0, frame)                             # one push every frame + 1 clocks
+    got = await env.recv(0, frame + 12, limit=2 * frame * (frame + 12))
+    assert got == [i & 255 for i in range(len(got))]
+
+    # 2. Reading any other register never disturbs a FIFO, whatever value comes back.
+    await env.restart()
+    await env.load(assemble("ldw r1, 0x8001\n ldi r0, 0xA0\n push r0\n addi r0, 1\n push r0\n"
+                            " addi r0, 1\n push r0\n halt")[0])
+    await env.setup(1, 0, 0x8000)
+    await env.wait(20)
+    assert await env.rd(0x10 | R_PERIOD) == [0x8000] and await env.rd(0x10 | R_R0 + 1) == [0x8001]
+    assert (await env.rd(0x10 | R_FSTAT))[0] == 0x30
+    assert await env.recv(1, 3) == [0xA0, 0xA1, 0xA2]
+
+    # 3. Engines set, clear and toggle the same flag on the same clock while the host writes
+    #    the flags and a period register that an engine is also writing. The golden model
+    #    (in lock-step) defines who wins; set beats clear, the host beats everyone.
+    await env.restart()
+    image, entry = link({"set": "a: setf 3\n setf 3\n setf 3\n jmp a", "clr": "b: clrf 3\n jmp b",
+                         "tgl": "c: tglf 3\n tglf 5\n jmp c", "pld": "ldi r0, 7\nd: pld r0\n jmp d"})
+    await env.load(image)
+    for e, name in enumerate(("set", "clr", "tgl", "pld")):
+        await env.setup(e, entry[name], 0)
+    for _ in range(12):
+        await env.wr(R_FLAGS, random.randrange(256))
+        await env.wr(0x30 | R_PERIOD, random.randrange(1 << 16))
+        await env.wait(random.randrange(7))
+    await env.wr(0x20 | R_CTRL, 0)                           # stop the toggler and the clearer
+    await env.wr(0x10 | R_CTRL, 0)
+    await env.wait(8)
+    assert (await env.rd(R_FLAGS))[0] & 8
+
+
+# ---------------------------------------------------------------- functional coverage
+def bins(w, u, pre):
+    """Coverage bins hit by engine u executing instruction word w. Besides which variant ran,
+    this records what it did: pre is (outputs, directions) before the clock."""
+    op, b = w >> 11 & 15, w & 0x7FF
+    out = [("op", OPS[op] if op < 15 else "RSVD", "@" if w >> 15 else "free")]
+    out += [("output", "rise")] * bool(u.out & ~pre[0]) + [("output", "fall")] * bool(~u.out & pre[0])
+    out += [("direction", "drive")] * bool(u.oe & ~pre[1]) + [("direction", "release")] * bool(~u.oe & pre[1])
+    if 2 <= op <= 5: out.append(("branch", OPS[op], "taken" if u.taken else "not taken"))
+    if op == 9: out.append(("wait fired", "B" if u.c else "A"))
+    if op == 13 and b & 1: out.append(("fifo nb", "push" if b >> 10 else "pull", "ok" if u.c else "refused"))
+    if op == 0: out.append(("misc", MISC[b >> 8]))
+    elif op == 8: out.append(("alu", ALU[b >> 4 & 15] if (b >> 4 & 15) < len(ALU) else "rsvd"))
+    elif op == 9: out += [("wait type", EVT[b >> 5 & 3]), ("wait source", SRC[b >> 7 & 7])]
+    elif op == 10: out.append(("pin", ("out", "dir", "tgl", "reg")[b >> 8 & 3]))
+    elif op in (11, 12):
+        out.append((OPS[op], "msb" if b >> 10 else "lsb", "w16" if b >> 7 & 1 else "w8",
+                    "ns" if b >> 6 & 1 else "shift", SACT[b >> 2 & 3] or "none"))
+    elif op == 13: out.append(("fifo", "push" if b >> 10 else "pull", "nb" if b & 1 else "blocking"))
+    elif op == 14: out.append(("flag", ("clr", "set", "tgl", "rsvd")[b >> 8 & 3]))
+    return out
+
+ALL_BINS = set(
+    [("op", o, k) for o in OPS + ["RSVD"] for k in ("@", "free")]
+    + [("misc", m) for m in MISC if m != "halt"] + [("alu", a) for a in ALU + ["rsvd"]]
+    + [("wait type", t) for t in EVT] + [("wait source", x) for x in SRC]
+    + [("pin", k) for k in ("out", "dir", "tgl", "reg")]
+    + [(o, d, w, n, a) for o in ("SHO", "SHI") for d in ("msb", "lsb") for w in ("w16", "w8")
+       for n in ("ns", "shift") for a in ("none", "clr", "set", "tgl")]
+    + [("fifo", d, k) for d in ("push", "pull") for k in ("nb", "blocking")]
+    + [("flag", k) for k in ("clr", "set", "tgl", "rsvd")]
+    + [(f, n) for f in ("tx level", "rx level") for n in range(5)] + [("late", 0), ("late", 1)]
+    + [("output", k) for k in ("rise", "fall")] + [("direction", k) for k in ("drive", "release")]
+    + [("branch", o, k) for o in ("DJNZ", "JZ", "JHI", "JLO") for k in ("taken", "not taken")]
+    + [("wait fired", k) for k in "AB"]
+    + [("fifo nb", d, k) for d in ("push", "pull") for k in ("ok", "refused")])
+
+
+def random_word(n_words):
+    """A random instruction. Mostly legal encodings, sometimes arbitrary bits; never HALT so
+    the engines keep running."""
+    if random.random() < 0.08:
+        w = random.randrange(1 << 16)
+    else:
+        op = random.choice([0, 1, 2, 3, 4, 5, 6, 6, 7, 8, 8, 8, 9, 10, 10, 11, 11, 11, 11, 12, 12, 12, 12, 13, 13, 14])
+        w = (random.random() < 0.3) << 15 | op << 11 | random.randrange(1 << 11)
+        if op in (1, 2, 3, 4, 5):
+            w = w & ~0xFF | random.randrange(n_words)
+    if w >> 11 & 15 == 0 and w >> 8 & 7 == 1:
+        w ^= 1 << 8
+    return w
+
+
+def sweep_groups():
+    """Every variant of every instruction, arranged so that none can block for long, in random
+    order with random operands. A slice of this list runs straight-line on engine 0 in each
+    round; it closes the coverage that purely random programs only reach by luck."""
+    r4, bit = (lambda: random.randrange(4)), (lambda: random.getrandbits(1) << 15)
+    op = lambda o, body: [bit() | o << 11 | body]
+    tick_hi = 4 << 2 | 1                                     # second wait event: timer expired
+    g = [op(o, d << 10 | r4() << 8 | w << 7 | ns << 6 | r4() << 4 | a << 2 | r4())
+         for o in (11, 12) for d in (0, 1) for w in (0, 1) for ns in (0, 1) for a in range(4)]
+    g += [op(0, sub << 8 | r4()) for sub in (0, 2, 5, 6, 7)]
+    g += [[6 << 11 | r << 8 | 3, sub << 8 | r] for sub in (3, 4) for r in (r4(), r4())]   # ldi; tld/pld
+    g += [op(8, r4() << 8 | f << 4 | r4()) for f in range(14)]
+    g += [op(10, k << 8 | random.randrange(256)) for k in range(4)]
+    g += [op(9, (src << 2 | random.randrange(4)) << 5 | tick_hi) for src in range(8)]
+    g += [op(14, k << 8 | random.randrange(8)) for k in range(4)]
+    g += [op(13, d << 10 | r4() << 8 | 1) for d in (0, 1)]
+    # behaviour that depends on state, as short straight-line sequences
+    pin = lambda kind, mask, val: 10 << 11 | kind << 8 | mask << 4 | val
+    m = random.randrange(1, 16)
+    g += [[pin(1, 15, 15), pin(1, m, 0)], [pin(0, 15, 15), pin(0, m, 0)]]   # drive/release, set/clear
+    g += [[13 << 11 | 1 << 10 | r4() << 8 | 1] * 5]                         # non-blocking push until full
+    g += [[6 << 11 | r << 8 | n, 2 << 11 | r << 8] for r, n in ((r4(), 1), (r4(), 2))]     # djnz falls through / jumps
+    g += [[6 << 11 | r << 8 | n, 3 << 11 | r << 8] for r, n in ((r4(), 0), (r4(), 1))]     # jz jumps / falls through
+    g += [[7 << 8 | c, o << 11 | 7 << 8] for c in (0, 1) for o in (4, 5)]                   # jhi/jlo on C, both ways
+    g += [[7 << 8, 9 << 11 | (7 << 2 | 1) << 5 | tick_hi], [9 << 11 | tick_hi << 5 | tick_hi]]  # wait: B fires / A fires
+    g += [[9 << 11 | (5 << 2 | 1) << 5 | (5 << 2 | 1), 13 << 11 | r4() << 8 | 1]]            # wait for host data, pull nb
+    for o in range(16):                                      # every opcode, pinned and free-running
+        body = {9: random.randrange(32) << 5 | tick_hi, 13: random.randrange(8) << 8 | 1,
+                0: random.choice([0, 2, 5, 6, 7]) << 8 | r4()}.get(o, random.randrange(1 << 11))
+        g += [[s << 15 | o << 11 | body] for s in (0, 1)]
+    random.shuffle(g)
+    return g
+
+def sweep_program(groups, n):
+    """Lay groups out from address 0; branches go to the next word so execution stays linear."""
+    words = [w for grp in groups for w in grp]
+    words = [w & ~0xFF | i + 1 if 1 <= (w >> 11 & 15) <= 5 else w for i, w in enumerate(words)]
+    return words + [1 << 11 | random.randrange(n)]
+
+
+@cocotb.test()
+async def test_random_programs_lockstep(dut):
+    """Constrained-random programs on all four engines with random pins and random host FIFO
+    traffic. Nothing is checked here except that RTL and golden model never diverge."""
+    seed = int(os.environ.get("LYRE_SEED", "1"))
+    rounds = int(os.environ.get("LYRE_ROUNDS", "6"))
+    env = await Env(dut).start()
+    if env.core is None:
+        return                                               # gate level: nothing to compare
+    env.cov = collections.Counter()
+    random.seed(seed)
+    sweep = sweep_groups()
+    for r in range(rounds):
+        random.seed(seed * 1000 + r)
+
+        class Noise:                                         # random pin activity
+            def step(self, p):
+                if random.random() < 0.2:
+                    k = random.randrange(3, 16)
+                    p.put(("ui", k) if k < 8 else ("uio", k - 8), random.getrandbits(1))
+
+        await env.restart(Noise())
+        n = 1 << AW
+        head = sweep_program(sweep[r::rounds], n)
+        await env.load(head + [random_word(n) for _ in range(n - len(head))])
+        for k in range(16):
+            await env.wr(R_PINMAP + k, random.randrange(128))
+        for e in range(4):
+            b = e << 4
+            await env.wr(b | R_ENTRY, random.randrange(n) if e else 0)   # engine 0 runs the sweep
+            # engine 0 is fast so its sweep is over long before the host starts interfering
+            await env.wr(b | R_PERIOD, random.choice([0, 1, 2, 3, 5, 9, 40] if e else [0, 1, 2, 3]))
+            await env.wr(b | R_PRESC, random.choice([0, 0, 0, 1, 2]) if e else 0)
+            await env.wr(b | R_INSEL, random.randrange(1 << 15))
+            await env.wr(b | R_INSEL2, random.randrange(1 << 16) & 0xFF1F)
+            await env.wr(b | R_CTRL, 1)
+        await env.push(0, *rnd(2))                           # the sweep waits for host data once
+        for _ in range(60):                                  # host traffic while engines run
+            e, what = random.randrange(4), random.random()
+            if what < 0.35: await env.push(e, *rnd(random.randrange(1, 4)))
+            elif what < 0.62: await env.pop(e)
+            elif what < 0.70: await env.wr(e << 4 | R_CTRL, random.choice([0, 1, 1, 1, 5, 9]))
+            elif what < 0.93:                                # restart the engine somewhere else
+                await env.wr(e << 4 | R_ENTRY, random.randrange(n))
+                await env.wr(e << 4 | R_PERIOD, random.choice([0, 1, 2, 3, 5, 9, 40]))
+                await env.wr(e << 4 | R_CTRL, 2)
+                await env.wr(e << 4 | R_CTRL, 1)
+            elif what < 0.95: await env.wr(R_FLAGS, random.randrange(256))
+            elif what < 0.98: await env.rd(e << 4 | random.randrange(14))   # debug reads disturb nothing
+            else: await env.wait(random.randrange(200))
+    missing = sorted(ALL_BINS - set(env.cov), key=str)
+    dut._log.info(f"lock-step: {env.checked} clocks compared, 4 engines each, {rounds} random programs, "
+                  f"{sum(v for k, v in env.cov.items() if k[0] == 'op')} instructions executed")
+    dut._log.info(f"functional coverage: {len(ALL_BINS) - len(missing)}/{len(ALL_BINS)} bins")
+    assert not missing or rounds < 6, f"coverage holes: {missing}"   # short runs are for mutate.py

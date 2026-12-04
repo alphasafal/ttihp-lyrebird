@@ -1,0 +1,197 @@
+# Lyrebird architecture
+
+Lyrebird is a protocol emulator: four small processors that read pins, write pins and keep
+time, so that a wire protocol is a short program instead of a block of hardware.
+
+## The idea in one paragraph
+
+Bit-banging has one hard problem: *when*. In a cycle-counted design (RP2040 PIO delays, PRU
+instruction counting) the waveform is a side effect of how many instructions the code takes,
+so every branch has to be padded and every protocol decision risks moving an edge. Lyrebird
+separates the two. Each engine has a bit timer, and any instruction can be **pinned** to it
+with `@`: it executes on the timer tick and nowhere else. Code between two pinned instructions
+is free to branch, compute a CRC, or check a FIFO; as long as it fits in the period the edges
+do not move by a single clock. Receivers re-phase the same timer from an input edge with one
+instruction, which makes clock recovery a three-instruction idiom instead of a hardware block.
+
+Because timing is explicit, it can be checked three ways that agree with each other:
+
+1. **Statically.** The assembler computes, for every program, the smallest `PERIOD` at which
+   no pinned instruction can ever be late (`tools/lyre-as` prints it).
+2. **In silicon.** Every engine has a sticky `LATE` flag that is set when a pinned instruction
+   misses its tick. Real-time violations are visible from the host instead of silent.
+3. **Formally.** It is proved by induction, for every possible program, that pinned
+   instructions that were waiting run exactly `PERIOD + 1` clocks apart, never earlier, and
+   that `LATE` is raised if and only if one ran later (`formal/`).
+
+## Block diagram
+
+```
+                 +----------------------------------------------------------+
+  ui_in[2:0] --->|  host port (SPI target)  <-> registers, FIFOs, debug     |---> uo_out[3] (MISO)
+                 |        |                                                 |
+                 |        v                                                 |
+                 |  program memory, 128 x 16 bit, shared                    |
+                 |    |        |        |        |      (one read port each)|
+                 |  +----+  +----+  +----+  +----+                          |
+                 |  | E0 |  | E1 |  | E2 |  | E3 |   4 engines, each:       |
+                 |  +----+  +----+  +----+  +----+   4 regs, timer, C flag, |
+                 |    | 4 in / 4 out slots each      2 FIFOs to the host    |
+                 |    v                                                     |
+  ui_in[7:0] --->|  input select: any slot <- any pin, any output, any flag |
+  uio[7:0]  <--->|  pin map: any output pin <- any engine slot              |---> uo_out[7:0]
+                 |  (push-pull, open-drain, inverted for differential pairs)|
+                 +----------------------------------------------------------+
+```
+
+| Block | File | What it is |
+|---|---|---|
+| Engine | `src/lyre_engine.v` | the processor; one instruction per clock |
+| Unit | `src/lyre_unit.v` | engine + its configuration registers + two 4-byte FIFOs |
+| Host port | `src/lyre_host.v` | SPI target: load, configure, FIFO data, debug |
+| Top | `src/lyre_top.v` | synchronisers, program memory, pin map, flags |
+| Wrapper | `src/project.v` | Tiny Tapeout pinout |
+
+## The engine
+
+State: `pc`, `r0`-`r3` (16 bit), `C`, timer `T` and `PERIOD` (16 bit), four output values and
+four direction bits, and three bits of timing bookkeeping (`stale`, `chain`, `LATE`).
+
+Every clock (or every `PRESC + 1` clocks) the engine fetches `mem[pc]` and either executes it
+completely or stalls. It stalls for exactly three reasons: an `@` instruction whose tick has
+not come, a `wait` whose events have not happened, a blocking FIFO access. There is no
+pipeline and no multi-cycle instruction, so "one instruction = one clock" has no exceptions.
+
+### Time
+
+`T` counts down to zero and stops. An `@` instruction is ready when `T == 0`; executing it
+reloads `T = PERIOD`. So:
+
+* consecutive `@` instructions are `PERIOD + 1` clocks apart;
+* up to `PERIOD` free-running instructions fit between them;
+* an `@` instruction that arrives after `T` has already been sitting at zero is *late*. It
+  still executes at once, and the next period is measured from there (no burst of catch-up
+  ticks).
+
+`thalf` (`T = PERIOD/2`) and `tld r` (`T = r`) re-phase the timer. The UART receiver is the
+smallest example: wait for the start edge, `thalf`, and every following `@ shi` samples
+mid-bit. The same idiom, repeated on every edge, is a digital PLL for self-clocked codes.
+
+### Deadlines
+
+A *chain* is a run of `@` instructions with only free-running code between them. A chain ends
+at anything that waits for the outside world (`wait`, blocking `pull`/`push`) or re-phases the
+timer (`thalf`, `tld`): after those, the next `@` starts a fresh chain and is never "late".
+Inside a chain, a late `@` sets the engine's `LATE` flag.
+
+The assembler does the matching analysis on the control-flow graph: the longest path of
+free-running instructions between two `@` instructions of a chain is the smallest legal
+`PERIOD`. `test_deadline_monitor_and_debug` checks that the two agree on real RTL: at the
+computed bound `LATE` stays 0, one below it `LATE` sets.
+
+### Events
+
+`wait a, b` blocks on two events at once (pin level, pin edge, timer, FIFO state) and reports
+in `C` which one fired. "Edge or timeout" and "clock edge or data edge" (I2C start/stop
+detection) are single instructions with zero-clock dispatch latency.
+
+### Serial helpers
+
+* `sho` / `shi`: shift one bit out to a pin or in from a pin, either bit order, with an
+  optional side action on a second pin in the same clock (data and clock edge together).
+* `lfsr rd, rs`: one step of a CRC or scrambler with any polynomial up to 16 bits. A CRC
+  costs one extra instruction per bit (`fw/crc16.s` is checked against CRC-16/USB).
+* `trd r`: read the timer, to measure pulse widths (auto-baud, pulse-coded protocols).
+
+## Pins
+
+Nothing about a pin is fixed except the four host pins.
+
+* **Inputs.** Each engine has four input slots. A slot listens to one of 32 sources: the 8
+  input pins, the 8 bidirectional pins, the 8 output pins as actually driven (internal
+  loop-back, or one engine watching another), or the 8 shared flags. All pin inputs pass
+  through a two-flop synchroniser.
+* **Outputs.** Each of the 15 user output pins (7 `uo_out`, 8 `uio`) selects one slot of one
+  engine. A slot can be open-drain (1 releases, 0 pulls low: I2C, 1-Wire), and a pin can drive
+  the complement of its slot, so two pins on one slot form a differential pair.
+* **Flags.** Eight shared bits that any engine can set, clear or toggle and any engine can
+  wait on: the way engines synchronise with each other.
+
+## Host port
+
+SPI mode 0, MSB first, on `ui_in[0]` = CSn, `ui_in[1]` = SCK, `ui_in[2]` = MOSI,
+`uo_out[3]` = MISO. These are the pins the RP2350's SPI0 can reach on the Tiny Tapeout demo
+board (GP17, GP18, GP19, GP36); check this against your board revision before relying on it.
+
+A frame is: command byte, address byte, then 16-bit words.
+Command bit 7 = write, bit 0 = address space (0 = program memory, 1 = registers).
+Program-memory addresses auto-increment; register addresses do not, so one frame can stream
+many bytes into or out of a FIFO. SCK at most clk/8 (the fastest tested).
+
+Reading program memory borrows engine 0's fetch port and is valid only while engine 0 is
+stopped.
+
+### Registers (space 1)
+
+Engine `e` lives at `e * 16 + n`:
+
+| n | Name | Bits |
+|---|---|---|
+| 0 | CTRL | write: `[0]` run, `[1]` reset, `[2]` single step, `[3]` clear LATE. read: `[0]` run, `[1]` reset, `[4]` LATE, `[5]` C, `[15:8]` pc |
+| 1 | ENTRY | `[6:0]` start address, loaded while in reset |
+| 2 | PERIOD | 16-bit bit period minus one |
+| 3 | PRESC | `[7:0]` engine clock = clk / (PRESC + 1) |
+| 4 | INSEL | `[4:0]` in0, `[9:5]` in1, `[14:10]` in2 source |
+| 5 | INSEL2 | `[4:0]` in3 source, `[11:8]` open-drain slots, `[15:12]` reset level of the outputs |
+| 6 | FIFO | write: push a byte to the engine. read: `[15]` valid, `[7:0]` byte from the engine |
+| 7 | FSTAT | `[2:0]` bytes waiting for the engine, `[6:4]` bytes waiting for the host |
+| 8-11 | R0-R3 | read only |
+| 12 | T | read only |
+| 13 | IO | read only: `[3:0]` outputs, `[7:4]` directions, `[11:8]` inputs |
+
+Input sources: 0-7 `ui_in`, 8-15 `uio`, 16-23 `uo_out` as driven, 24-31 flags.
+
+Global:
+
+| Address | Name | Bits |
+|---|---|---|
+| 0x40 + k | PINMAP k | k = 0-7 `uo_out`, 8-15 `uio`. `[0]` enable, `[2:1]` engine, `[4:3]` slot, `[5]` level when disabled (`uo_out` only), `[6]` invert |
+| 0x50 | FLAGS | the 8 shared flags |
+| 0x51 | ID | 0x4C59 |
+| 0x52 | PINS | `[7:0]` `ui_in`, `[15:8]` `uio`, after the synchronisers |
+
+### Bring-up and debug
+
+The host can hold any engine in reset, single-step it, and read its pc, registers, timer, flag
+and pin state. Engines power up in reset with every user pin released, so a chip that has not
+been programmed drives nothing but zeros on `uo_out`.
+
+## Numbers (pre-layout estimates)
+
+Synthesised with Yosys to the IHP sg13cmos5l cells (`syn/run.sh`); the Tiny Tapeout flow
+will give the real figures.
+
+| | |
+|---|---|
+| Cells | see `README.md` (regenerated by `syn/run.sh`) |
+| Program memory | 128 words, flip-flops, four read ports |
+| Clock target | 60 MHz (demo board), `CLOCK_PERIOD` 16 ns in `src/config.json` |
+| Fastest tick | clk/2 (PERIOD = 1): UART up to clk/2 baud, SPI SCK up to clk/4 |
+| Input latency | 2 clocks (synchroniser) |
+
+## Known limits (today)
+
+* 128 instructions shared by four engines. Enough for UART TX + UART RX + SPI + I2C at once
+  (85 words); not enough for a full USB device stack. Latches or an SRAM macro are the next
+  step (area leaves room: about a third of the 8x4 tile is used).
+* No data memory instruction yet, so tables and packet buffers must come through the FIFOs.
+* The host FIFOs are 4 bytes deep and the host port tops out near clk/16 bit/s of payload, so
+  a 10 Mbit/s stream cannot be fed from the host in real time.
+* Edges shorter than one engine clock, or that occur while the engine is not in `wait`, are
+  not seen.
+* SPI reads are limited to SCK = clk/6 by the synchroniser round trip; writes reach clk/4.
+* `rst_n` is used directly as an asynchronous reset. The reset state does not change under the
+  clock, so a late release on some flip-flops is harmless in simulation, but a two-flop reset
+  synchroniser should be added before tape-out.
+* The host port expects well-formed frames; SCK at clk/8 is the fastest tested, so leave margin
+  on real hardware.

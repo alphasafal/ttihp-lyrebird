@@ -1,47 +1,43 @@
-# Sample testbench for a Tiny Tapeout project
+# Tests
 
-This is a sample testbench for a Tiny Tapeout project. It uses [cocotb](https://docs.cocotb.org/en/stable/) to drive the DUT and check the outputs.
-See below to get started or for more information, check the [website](https://tinytapeout.com/hdl/testing/).
-
-## Setting up
-
-1. Edit [Makefile](Makefile) and modify `PROJECT_SOURCES` to point to your Verilog files.
-2. Edit [tb.v](tb.v) and replace `tt_um_example` with your module name.
-
-## How to run
-
-To run the RTL simulation:
+Three entry points. See `docs/verification.md` for what each layer is for.
 
 ```sh
-make -B
+python3 test/test_model.py     # firmware on the golden model against device models (Python only)
+make -B                        # the same on the RTL, golden model in lock-step (needs iverilog, cocotb)
+python3 test/mutate.py         # mutation testing: plant bugs in the RTL, the suite must fail
 ```
 
-To run gatelevel simulation, first harden your project and copy `../runs/wokwi/results/final/verilog/gl/{your_module_name}.v` to `gate_level_netlist.v`.
-
-Then run:
+Useful variations:
 
 ```sh
-make -B GATES=yes
+COCOTB_TEST_FILTER=test_i2c make -B          # one test
+LYRE_SEED=7 LYRE_ROUNDS=20 COCOTB_TEST_FILTER=test_random make -B   # another seed, longer
 ```
 
-If you wish to save the waveform in VCD format instead of FST format, edit tb.v to use `$dumpfile("tb.vcd");` and then run:
+`test.py` in short:
 
-```sh
-make -B FST=
-```
+| Test | Checks |
+|---|---|
+| `test_host_port` | ID, register and program-memory read-back, read-back while engine 0 runs |
+| `test_uart` | TX and RX at 115200 baud and at clk/16, exact bit timing, framing error |
+| `test_spi` | SPI controller, modes 0-3, against an SPI peripheral model |
+| `test_i2c` | write, repeated start, read, NAK, clock stretching, absent device |
+| `test_all_protocols_at_once` | UART TX + UART RX + SPI + I2C on four engines concurrently |
+| `test_deadline_monitor_and_debug` | LATE flag against the assembler's bound; single step; halt |
+| `test_pin_turnaround` | one bidirectional pin driven, released and driven again |
+| `test_host_races` | host and engines touching FIFOs, flags and PERIOD on the same clock |
+| `test_random_programs_lockstep` | random programs, RTL against golden model, functional coverage |
 
-This will generate `tb.vcd` instead of `tb.fst`.
+In every test the golden model runs beside the RTL and all engine state is compared after
+every clock.
 
-## How to view the waveform file
+## Gate level
 
-Using GTKWave
+The `gl_test` GitHub action copies the hardened netlist to `gate_level_netlist.v` and runs
+`make -B GATES=yes`. Internals are not visible there, so lock-step is skipped automatically
+and the device models check behaviour at the pins.
 
-```sh
-gtkwave tb.fst tb.gtkw
-```
+## Waveforms
 
-Using Surfer
-
-```sh
-surfer tb.fst
-```
+`make` writes `tb.fst`; open it with `gtkwave tb.fst` or `surfer tb.fst`.

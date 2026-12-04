@@ -6,7 +6,7 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v
+PROJECT_SOURCES = project.v lyre_top.v lyre_unit.v lyre_engine.v lyre_fifo.v lyre_host.v
 
 ifneq ($(GATES),yes)
 
@@ -41,6 +41,9 @@ COMPILE_ARGS 		+= -I$(SRC_DIR)
 # Include the testbench sources:
 VERILOG_SOURCES += $(PWD)/tb.v
 TOPLEVEL = tb
+
+# Let the Python tests find the tools/ package
+export PYTHONPATH := $(PWD)/../tools:$(PYTHONPATH)
 
 # List test modules to run, separated by commas and without the .py suffix:
 COCOTB_TEST_MODULES = test

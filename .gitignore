@@ -11,3 +11,8 @@ test/sim_build
 test/__pycache__/
 test/results.xml
 test/gate_level_netlist.v
+__pycache__/
+formal/build/
+syn/netlist.v
+syn/synth.log
+syn/stat.txt

@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Lyrebird assembler.
+
+    tools/lyre-as fw/uart_tx.s              listing + deadline report
+    tools/lyre-as fw/uart_tx.s -o tx.hex    also write one 16-bit hex word per line
+    tools/lyre-as a.s b.s                   link several programs back to back
+"""
+import argparse, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lyre.asm import assemble, listing, min_period, AsmError
+from lyre.isa import AW
+
+ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+ap.add_argument("source", nargs="+")
+ap.add_argument("-o", "--output", help="hex file (one word per line)")
+ap.add_argument("--clock", type=float, default=60e6, help="clock in Hz for the rate report (default 60 MHz)")
+args = ap.parse_args()
+
+image = []
+for name in args.source:
+    try:
+        words, _ = assemble(Path(name).read_text(), base=len(image))
+    except AsmError as e:
+        sys.exit(f"{name}: {e}")
+    bound, at = min_period(words, base=len(image))
+    print(f"; {name}: entry {len(image)}, {len(words)} words")
+    print(listing(words, base=len(image)))
+    if bound is None:
+        print(f"; deadlines: UNBOUNDED path after the '@' at {at} (a loop with no '@', wait or blocking FIFO access)")
+    else:
+        print(f"; deadlines: no '@' can be late if PERIOD >= {bound}"
+              f"  (fastest tick: clk/{bound + 1} = {args.clock / (bound + 1) / 1e6:.3g} MHz at {args.clock / 1e6:g} MHz)")
+    image += words
+print(f"; total {len(image)} of {1 << AW} words")
+if args.output:
+    Path(args.output).write_text("".join(f"{w:04x}\n" for w in image))

@@ -1,0 +1,148 @@
+# Plan to win
+
+Deadline: **January 18, 2027, 11:59 pm AoE**. Aim to submit on January 15.
+About four designs get fabricated. Nobody can promise a win; this plan is about making the
+entry one of the four the judges cannot leave out.
+
+## What the judges said they want
+
+From the competition page and FAQ:
+
+| They said | What we do about it |
+|---|---|
+| Main criterion: can it be reprogrammed for protocols it was not designed for | Freeze the RTL early, then add protocols as firmware only. The git history is the proof (see "The freeze"). |
+| "Most novel designs" get taped out | One clear idea nobody else has in this form: instructions pinned to a re-phasable bit clock, with deadlines checked by the assembler, by a flag in silicon, and by a formal proof. |
+| Design and verification quality; new verification techniques and flows | Golden model in lock-step on every test, closed functional coverage, mutation testing, formal proofs of the timing guarantee and of firmware. |
+| The write-up is weighted heavily | Start it in week 5, not on the last night. Short, concrete, honest about limits. |
+| For USB and Ethernet, more work on-chip is better (line coding, CRC, clock recovery) | `lfsr` (CRC), `thalf`/`tld` (clock recovery), `sho`/`shi` (line coding) are already instructions. Use them in the stretch firmware. |
+| Concurrent protocols, controller and target roles are a plus | Four engines already run four protocols at once. Add target roles in week 2. |
+| Describe AI usage | Do it openly and in detail. See "AI usage" below. |
+| Fewer protocols with strong architecture and verification can still compete | Do not chase protocol count at the cost of proof. |
+
+## Where the entry stands (December 3)
+
+Done and tested (see `docs/verification.md` for the evidence):
+
+* Architecture and instruction set, four engines, any-pin mapping, host port with debug.
+* Assembler with static deadline analysis; cycle-accurate golden model.
+* Firmware: UART TX, UART RX, SPI controller (all four modes), I2C controller with clock
+  stretching, CRC-16, bidirectional pin turnaround. All four protocols run at the same time in
+  85 of 128 words.
+* RTL passes all tests in simulation, in lock-step with the golden model.
+* Synthesises to about a third of the 8x4 tile (estimate).
+
+Not done:
+
+* **No GDS yet.** The Tiny Tapeout flow has not been run. This is the first thing to do.
+* Nothing has run on an FPGA or on real hardware.
+* No USB, no Ethernet, no target (peripheral) roles.
+* Program memory is small (128 words) and there is no data memory.
+* No loader script for the demo board's RP2350.
+
+## Week by week
+
+### Week 1 (Dec 3 - 9): make it real
+
+1. Create your repository from the template: on
+   <https://github.com/TinyTapeout/ttihp-verilog-template> press "Use this template", main
+   branch, private is fine. Copy this folder's contents over it and push.
+2. Watch the `gds` action. Fix what it complains about. Write down utilisation, worst slack
+   and cell count from the run summary; they replace the estimates in the README.
+3. Make the `test` action and the gate-level test (`gl_test`) green.
+4. Fill in the sign-up form on the competition page (it only adds you to the update list)
+   and join the Tiny Tapeout Discord competitions channel.
+5. Read `docs/architecture.md`, then `src/lyre_engine.v` (250 lines) with `tools/lyre/sim.py`
+   next to it. Run `python3 test/test_model.py`, change a firmware file, break something on
+   purpose and watch which test catches it. You must be able to explain every line; the
+   judges will read the code, and winners work with Jane Street on fixes.
+6. Find one or two teammates (teams are strongly recommended): one who knows digital design
+   or VLSI, one who will own the write-up and the demo.
+
+### Week 2 (Dec 10 - 16): finish the hardware
+
+Last week for RTL features. Candidates, in order of value:
+
+1. **Memory.** Decide between 192/256 words in latches and an IHP SRAM macro (the FAQ links a
+   walkthrough). More program space is more flexibility, and USB needs it.
+2. **Data memory instructions** (`ldm`/`stm`): program memory doubles as data memory for
+   tables, descriptors and packet buffers.
+3. Target roles in firmware: SPI target, I2C target (uses the two-event `wait`).
+4. Three small protocols that show range: 1-Wire, WS2812, PS/2.
+5. A loader for the demo board's RP2350 (MicroPython, hardware SPI0) and, if you can get an
+   iCE40 or similar board, the same thing running on an FPGA.
+6. Small hardening items: a reset synchroniser, and a decision on what an illegal opcode
+   should do (today it is a `nop`).
+
+Every RTL change must keep `make`, `test/mutate.py` and `formal/run.sh` green, and the golden
+model changes in the same commit as the RTL.
+
+### Week 3 (Dec 17 - 23): stretch goals, then freeze
+
+1. USB low-speed device (a HID keyboard is the classic demo): NRZI and bit stuffing in
+   firmware, CRC with `lfsr`, clock recovery by re-phasing on every edge, differential pair
+   with the pin-invert bit.
+2. 10BASE-T transmit of one UDP packet: Manchester at PERIOD = 2 is exactly 10 Mbit/s at
+   60 MHz.
+3. More firmware proofs in `formal/` (UART RX, SPI).
+4. **December 23: tag `rtl-freeze`.** After this tag `src/` does not change except for bugs.
+
+### Week 4 (Dec 24 - 30): the freeze pays off
+
+Add protocols touching only `fw/` and `test/`: JTAG, SWD, CAN, Manchester/IR, anything a
+friend asks for. Each needs a test against an independent model. Then add the table
+"protocols written after the RTL was frozen" to the write-up. Also write two or three
+fault-injection programs (a UART frame with a bad stop bit, an I2C NAK on demand, a short
+clock pulse): the competition page says the chip is for hardware debugging and reverse
+engineering, and deliberately wrong waveforms are something a fixed peripheral cannot do.
+
+### Week 5 (Dec 31 - Jan 6): write-up and demo
+
+Architecture and ISA documentation, verification write-up, AI usage, limits. One diagram per
+idea. A short video (optional but worth it): waveforms of four protocols at once, the LATE
+flag catching a deliberately too-fast program, a protocol added in five minutes.
+
+### Week 6 (Jan 7 - 13): polish, buffer
+
+Final hardening of the frozen RTL, precheck clean, README, repository public, a friend follows
+the README on a clean machine. Submit by January 15.
+
+## The freeze
+
+The single most convincing evidence for "can be reprogrammed for protocols it was not designed
+for" is a repository where `git log rtl-freeze..HEAD -- src/` is empty and
+`git log rtl-freeze..HEAD -- fw/` is long. Plan for it from the start.
+
+## Risks
+
+| Risk | What to do |
+|---|---|
+| GDS or precheck fails late | Run the flow in week 1 and on every push. Never leave it for the end. |
+| Timing does not close at 60 MHz | Look at the slack in every run. The pre-layout estimate has margin; if it goes wrong, the fetch path (program memory read) is the place to look. |
+| Scope creep | The freeze date. Features that are not in by December 23 are not in. |
+| USB firmware does not fit | Decide the memory size in week 2. |
+| A bug the tests do not see | Mutation testing: every new feature gets mutants; a surviving mutant is a missing test. |
+| You cannot explain the design | Week 1, item 5. Rewrite the documentation in your own words as you learn it. |
+
+## AI usage
+
+The rules allow AI tools and require that the write-up describes how they were used. Say it
+plainly: the first version of the RTL, golden model, tests and documents in this repository
+was generated with an AI assistant (Claude) on December 3, 2026, and list what you and your
+team changed afterwards. Then show why the result can be trusted anyway: the RTL is never
+taken on faith, it is checked clock by clock against an independent model, by mutation
+testing and by proof. Jane Street's page lists "AI-assisted verification" among the things
+they are excited to see, so a careful account of this is a strength of the entry. Hiding it
+would break the rules and, if noticed, sink the entry.
+
+## Submission checklist
+
+- [ ] Started from the Tiny Tapeout IHP Verilog template, main branch
+- [ ] `info.yaml`: tiles `8x4`, top module, source files, pinout
+- [ ] GDS action and precheck pass; gate-level test passes
+- [ ] RTL and tests in the repository, tests run with one command
+- [ ] Architecture and instruction set documentation
+- [ ] Assembler and example programs
+- [ ] Verification write-up
+- [ ] AI usage described
+- [ ] External hardware (pull-ups, transceivers, Pmods) documented
+- [ ] Repository public; submission form sent before the deadline

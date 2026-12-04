@@ -31,10 +31,10 @@ clk/2; on the RTL it is tested at 115200 baud and at clk/16.
 
 ## Status (December 4, 2026)
 
-Working in simulation. Two Tiny Tapeout layout runs so far (see `docs/verification.md`,
-"Layout runs"): the first routed cleanly (DRC and LVS clean) but missed setup timing at the
-slow corner at 62.5 MHz; a faster fetch stage then could not be routed. This version is the
-first design with the timing target moved to 33 MHz at the worst-case corner.
+**The chip passes the Tiny Tapeout layout flow**: placed and routed on 8x4 tiles, timing met
+at every corner for 33 MHz, DRC and LVS clean, Tiny Tapeout precheck passed, gate-level test
+passing on the real netlist.
+Getting there took three layout runs; see `docs/verification.md`, "Layout runs".
 **Not yet on hardware.** See `docs/PLAN.md` for what is left.
 
 | | |

@@ -19,7 +19,7 @@ From the competition page and FAQ:
 | Describe AI usage | Do it openly and in detail. See "AI usage" below. |
 | Fewer protocols with strong architecture and verification can still compete | Do not chase protocol count at the cost of proof. |
 
-## Where the entry stands (December 3)
+## Where the entry stands (December 4)
 
 Done and tested (see `docs/verification.md` for the evidence):
 
@@ -28,27 +28,31 @@ Done and tested (see `docs/verification.md` for the evidence):
 * Firmware: UART TX, UART RX, SPI controller (all four modes), I2C controller with clock
   stretching, CRC-16, bidirectional pin turnaround. All four protocols run at the same time in
   85 of 128 words.
-* RTL passes all tests in simulation, in lock-step with the golden model.
-* Synthesises to about a third of the 8x4 tile (estimate).
+* RTL passes all tests in simulation, in lock-step with the golden model; 34 of 35 planted
+  bugs caught, the last one has no observable effect.
+* **GDS done**: the Tiny Tapeout flow passes on 8x4 tiles at 33 MHz worst case (62.5 MHz met
+  at the typical corner in an earlier run), DRC and LVS clean, gate-level test green.
+* A MicroPython driver for the demo board (`host/lyrebird.py`), checked against the RTL in
+  simulation.
 
 Not done:
 
-* **No GDS yet.** The Tiny Tapeout flow has not been run. This is the first thing to do.
 * Nothing has run on an FPGA or on real hardware.
 * No USB, no Ethernet, no target (peripheral) roles.
 * Program memory is small (128 words) and there is no data memory.
-* No loader script for the demo board's RP2350.
+* Max-slew and max-capacitance warnings in the layout (not errors).
 
 ## Week by week
 
 ### Week 1 (Dec 3 - 9): make it real
 
-1. Create your repository from the template: on
-   <https://github.com/TinyTapeout/ttihp-verilog-template> press "Use this template", main
-   branch, private is fine. Copy this folder's contents over it and push.
-2. Watch the `gds` action. Fix what it complains about. Write down utilisation, worst slack
-   and cell count from the run summary; they replace the estimates in the README.
-3. Make the `test` action and the gate-level test (`gl_test`) green.
+1. ~~Create the repository from the template and push the project.~~ Done:
+   `alphasafal/ttihp-lyrebird`.
+2. ~~Get the `gds` action green.~~ Done on the third run (see `docs/verification.md`). The
+   `gds` workflow now only starts on changes to `src/` or `info.yaml`,
+   because each run costs about 5 hours of Actions time; start one by hand when you want it.
+   **Watch your Actions minutes**: a private repository on GitHub Free gets 2,000 a month.
+3. ~~Make `test` and `gl_test` green.~~ Done.
 4. Fill in the sign-up form on the competition page (it only adds you to the update list)
    and join the Tiny Tapeout Discord competitions channel.
 5. Read `docs/architecture.md`, then `src/lyre_engine.v` (250 lines) with `tools/lyre/sim.py`
@@ -63,7 +67,8 @@ Not done:
 Last week for RTL features. Candidates, in order of value:
 
 1. **Memory.** Decide between 192/256 words in latches and an IHP SRAM macro (the FAQ links a
-   walkthrough). More program space is more flexibility, and USB needs it.
+   walkthrough). More program space is more flexibility, and USB needs it. A denser memory
+   also has shorter wires, which is where the clock speed went (see "Layout runs").
 2. **Data memory instructions** (`ldm`/`stm`): program memory doubles as data memory for
    tables, descriptors and packet buffers.
 3. Target roles in firmware: SPI target, I2C target (uses the two-event `wait`).

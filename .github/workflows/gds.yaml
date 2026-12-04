@@ -2,6 +2,11 @@ name: gds
 
 on:
   push:
+    # A layout run takes about 5 hours of Actions time, so only start one when the hardware
+    # changes. Run it by hand (Actions > gds > Run workflow) whenever you want a fresh one.
+    paths:
+      - "src/**"
+      - "info.yaml"
   workflow_dispatch:
 
 jobs:

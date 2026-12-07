@@ -115,15 +115,15 @@ Python 3.13.
 | Check | Result |
 |---|---|
 | Lint | Verilator `-Wall`: clean |
-| Firmware on the golden model | 14 of 14 tests pass. UART TX bit-exact from 2 to 200,000 clocks per bit (with the prescaler); UART RX including a dropped bad frame; SPI controller modes 0-3; SPI target to 8 clocks per SCK half period (and a check that 6 fails); I2C controller write, repeated start, read, NAK, absent device, with and without clock stretching; I2C target ignoring another address, write, repeated start, read with NAK; 1-Wire reset/presence, write, read, empty bus; WS2812 pulse widths and exact bit period; PS/2 with a parity error dropped; pin turnaround; CRC-16/USB check value 0xB4C8; deadline bound |
-| RTL suite | 11 of 11 tests pass (96 s), including four new protocols running at once and the I2C target |
-| Lock-step | about 710,000 clocks in one run of the suite, every engine compared on every clock, no mismatch. The random test alone: 348,069 clocks, 142,428 instructions executed. Seeds 1-4 of the random test were also run during development, each about 330,000 clocks |
+| Firmware on the golden model | 16 of 16 tests pass. UART TX bit-exact from 2 to 200,000 clocks per bit (with the prescaler); UART RX including a dropped bad frame; SPI controller modes 0-3; SPI target to 8 clocks per SCK half period (and a check that 6 fails); I2C controller write, repeated start, read, NAK, absent device, with and without clock stretching; I2C target ignoring another address, write, repeated start, read with NAK; 1-Wire reset/presence, write, read, empty bus; WS2812 pulse widths and exact bit period; PS/2 with a parity error dropped; Manchester transmit on the exact half-bit grid, and receive from a transmitter 10% fast or slow (clock recovery); pin turnaround; CRC-16/USB check value 0xB4C8; deadline bound |
+| RTL suite | 12 of 12 tests pass (93 s), including four new protocols running at once, the I2C target, and Manchester with a 7% clock error |
+| Lock-step | about 720,000 clocks in one run of the suite, every engine compared on every clock, no mismatch. The random test alone: 348,069 clocks, 142,428 instructions executed. Seeds 1-4 of the random test were also run during development, each about 330,000 clocks |
 | Functional coverage | 171 of 171 bins |
 | Mutation testing | 36 mutants, full campaign on the final code: 35 killed, 0 survived, 1 equivalent (a redundant guard in the FIFO: nothing in the design can pop an empty FIFO) |
 | Formal, all programs | 10 assertions in `lyre_engine`: bounded check to depth 12 and induction (k = 2) both pass |
 | Formal, UART TX firmware | PERIOD = 1 to depth 36 (4 min) and PERIOD = 2 to depth 46 (13 min): pass for all 256 bytes and all arrival times in the window; cover reached (a complete frame by step 27) |
 | Synthesis (Yosys, IHP sg13cmos5l) | 17,258 cells, 3,272 flip-flops, no latches, 0.406 mm2 of cells = 33% of the 1724 x 711 um tile; longest logic path 6.2 ns (typical) and 9.7 ns (slow corner) before wiring (ABC estimates). Layout results below |
-| Gate level | all 11 pin-level tests pass on the Yosys netlist with the IHP cell models (the `gl_test` action runs them on the real hardened netlist) |
+| Gate level | all pin-level tests pass on the Yosys netlist with the IHP cell models (the `gl_test` action runs them on the real hardened netlist) |
 
 ### What mutation testing changed
 

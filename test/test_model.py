@@ -6,7 +6,7 @@ import os, random, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 from lyre.isa import *
 from lyre.asm import assemble, link, min_period
-from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl
+from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv
 
 from pathlib import Path
 FW = lambda n: (Path(__file__).resolve().parent.parent / "fw" / (n + ".s")).read_text()
@@ -267,6 +267,50 @@ def test_i2c_target():
         ctl, got = i2c_target_run(half)
         assert ctl.acks == [False, True, True, True, True], (half, ctl.acks)
         assert got == [0xDE, 0xAD] and ctl.got == [0x11, 0x22], (half, got, ctl.got)
+
+FRAME = [0x55, 0x55, 0xD5]
+
+def test_manchester_tx():
+    for period in (5, 9):
+        half = period + 1
+        mon = ManchesterMon(("uo", 6), half)
+        b = Bench(mon)
+        b.load(assemble(FW("manchester_tx"))[0])
+        setup(b, 0, 0, period, pins={6: 0})
+        data = [0x00, 0xFF, 0xA5, 0x3C]
+        for x in FRAME + data:
+            b.until(lambda: len(b.chip.u[0].tx) < 4)
+            b.push(0, x)
+        b.until(lambda: not b.chip.u[0].tx, 100000)
+        b.tick(40 * half)
+        assert mon.data() == bytes(data), (period, mon.data())
+        assert set(mon.gaps[:-1]) <= {half, 2 * half}        # every edge on the half-bit grid
+        assert not b.chip.u[0].late
+
+def manchester_rx_run(quarter, error, data):
+    """error: the transmitter's clock relative to the receiver's (0.1 = 10% slower)."""
+    drv = ManchesterDrv(("ui", 7), 4 * quarter * (1 + error))
+    b = Bench(drv)
+    b.load(assemble(FW("manchester_rx"))[0])
+    setup(b, 0, 0, quarter - 1, ins=(UI(7), 0, 0, 0))
+    b.push(0, quarter - 1)
+    b.tick(50)
+    drv.send(FRAME + data)
+    got = []
+    while not drv.idle or b.chip.u[0].rx:                   # the host reads as bytes arrive
+        b.tick(8 * quarter)
+        while (v := b.pop(0)) is not None:
+            got.append(v)
+    return got
+
+def test_manchester_rx_clock_recovery():
+    """The receiver follows a transmitter whose clock is 10% off either way. A receiver that
+    sampled on its own clock (no re-phasing) would be a quarter bit out after 2.5 bits and
+    lose the data within one byte. Measured range at quarter = 8: -10% to +30%."""
+    data = [random.randrange(256) for _ in range(12)]          # 96 data bits
+    for quarter in (8, 20):
+        for error in (-0.10, 0.0, 0.10):
+            assert manchester_rx_run(quarter, error, list(data)) == data, (quarter, error)
 
 def test_deadline_analysis_matches_hardware_monitor():
     """The assembler's static bound and the chip's LATE flag must agree: at PERIOD = bound the

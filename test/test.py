@@ -16,7 +16,7 @@ from lyre.isa import *
 from lyre.isa import OPS, MISC, ALU, SRC, EVT, SACT
 from lyre.asm import assemble, link, min_period
 from lyre.sim import Chip
-from lyre.models import Pads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl
+from lyre.models import Pads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv
 
 from pathlib import Path
 FW = lambda n: (Path(__file__).resolve().parent.parent / "fw" / (n + ".s")).read_text()
@@ -355,6 +355,29 @@ async def test_i2c_target(dut):
     await env.until(lambda: ctl.idle)
     assert ctl.acks == [False, True, True, True, True] and ctl.got == [0x11, 0x22]
     assert await env.recv(1, 2) == [0xDE, 0xAD]
+
+
+@cocotb.test()
+async def test_manchester_clock_recovery(dut):
+    """Manchester out on one engine (every edge on the half-bit grid) and in on another, from a
+    transmitter whose clock runs 7% slow: the receiver re-phases its bit clock in firmware."""
+    half, quarter = 10, 10
+    mon = ManchesterMon(("uo", 6), half)
+    drv = ManchesterDrv(("ui", 7), 4 * quarter * 1.07)
+    env = await Env(dut).start(mon, drv)
+    image, entry = link({"tx": FW("manchester_tx"), "rx": FW("manchester_rx")})
+    await env.load(image)
+    await env.setup(0, entry["tx"], half - 1, pins={6: 0})
+    await env.setup(1, entry["rx"], quarter - 1, ins=(UI(7), 0, 0, 0))
+    await env.push(1, quarter - 1)
+    data = [0x4C, 0x59, 0x52, 0x45]
+    drv.send([0x55, 0x55, 0xD5] + data)
+    await env.push(0, 0x55, 0x55, 0xD5, *data)
+    assert await env.recv(1, len(data)) == data
+    await env.until(lambda: drv.idle)
+    await env.wait(40 * half)
+    assert mon.data() == bytes(data) and set(mon.gaps[:-1]) <= {half, 2 * half}
+    assert not (await env.rd(R_CTRL))[0] & 0x10
 
 
 @cocotb.test()

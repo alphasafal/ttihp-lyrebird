@@ -26,8 +26,8 @@ Done and tested (see `docs/verification.md` for the evidence):
 * Architecture and instruction set, four engines, any-pin mapping, host port with debug.
 * Assembler with static deadline analysis; cycle-accurate golden model.
 * Firmware: UART TX, UART RX, SPI controller (all four modes), SPI target, I2C controller
-  with clock stretching, I2C target, 1-Wire, WS2812, PS/2 receiver, CRC-16, bidirectional pin
-  turnaround. Four protocols run at the same time in 85 of 128 words.
+  with clock stretching, I2C target, 1-Wire, WS2812, PS/2 receiver, Manchester transmitter
+  and clock-recovering receiver, CRC-16, bidirectional pin turnaround. Four protocols run at the same time in 85 of 128 words.
 * RTL passes all tests in simulation, in lock-step with the golden model; 34 of 35 planted
   bugs caught, the last one has no observable effect.
 * **GDS done**: the Tiny Tapeout flow passes on 8x4 tiles at 33 MHz worst case (62.5 MHz met
@@ -65,7 +65,7 @@ Not done:
 ### Week 2 (Dec 7 - 16): finish the hardware
 
 Last week for RTL features. Done on December 7: SPI and I2C targets (the first target roles),
-1-Wire, WS2812, PS/2 receiver, all as firmware; a reset synchroniser; the Pages viewer skipped while
+1-Wire, WS2812, PS/2 receiver, Manchester with clock recovery in firmware, all as firmware; a reset synchroniser; the Pages viewer skipped while
 the repository is private. Still open, in order of value:
 
 1. **Memory.** More program space is more flexibility, and USB needs it. The figures
@@ -98,8 +98,11 @@ model changes in the same commit as the RTL.
 1. USB low-speed device (a HID keyboard is the classic demo): NRZI and bit stuffing in
    firmware, CRC with `lfsr`, clock recovery by re-phasing on every edge, differential pair
    with the pin-invert bit.
-2. 10BASE-T transmit of one UDP packet: Manchester is exactly 10 Mbit/s with the clock at
-   40 MHz (PERIOD = 1); the demo board can set any clock up to the chip's limit.
+2. 10BASE-T transmit of one UDP packet. Manchester is done (`fw/manchester_tx.s`), but it
+   needs PERIOD >= 5 between bytes and 10 Mbit/s at 40 MHz needs PERIOD = 1. At PERIOD = 1
+   every half bit has room for one free instruction, so the loop must fetch and complement
+   the next byte while the current one is going out, instead of between bytes. The CRC-32
+   is another `lfsr` loop, and probably needs a second engine (flags hand data over).
 3. More firmware proofs in `formal/` (UART RX, SPI).
 4. **December 23: tag `rtl-freeze`.** After this tag `src/` does not change except for bugs.
 

@@ -40,9 +40,9 @@ Getting there took three layout runs; see `docs/verification.md`, "Layout runs".
 | | |
 |---|---|
 | Engines | 4, running concurrently, 128 shared program words |
-| Protocols so far | 9 protocols in 12 programs, all firmware for the same chip; see the table below |
+| Protocols so far | 10 protocols in 14 programs, all firmware for the same chip; see the table below |
 | Four at once | UART TX + UART RX + SPI + I2C in 85 of 128 words; WS2812 + 1-Wire + SPI target + PS/2 in 81 |
-| Tests | 11 RTL tests and 14 model tests pass; RTL and golden model compared on every clock (about 710,000 per run); 171/171 coverage bins; 35 of 36 planted bugs caught and the other one has no observable effect; timing guarantee proved for all programs |
+| Tests | 12 RTL tests and 16 model tests pass; RTL and golden model compared on every clock (about 720,000 per run); 171/171 coverage bins; 35 of 36 planted bugs caught and the other one has no observable effect; timing guarantee proved for all programs |
 | Size | 17,258 cells, 3,272 flip-flops, 0.41 mm2 of cells (Yosys estimate) = 33% of the 8x4 tile; 42% utilisation after layout (first run) |
 | Speed | 33 MHz signed off at the slow corner (1.08 V, 125 C); the first layout run met 62.5 MHz at the typical corner (1.2 V, 25 C) |
 
@@ -62,6 +62,8 @@ Each is tested against an independent model of the device on the other end of th
 | `fw/onewire.s` | 1-Wire controller | 34 | reset/presence, write and read slots, empty bus |
 | `fw/ws2812.s` | WS2812 / NeoPixel LED driver | 8 | pulse widths decoded, every bit exactly 3 ticks |
 | `fw/ps2_rx.s` | PS/2 keyboard/mouse receiver | 23 | parity and framing errors dropped |
+| `fw/manchester_tx.s` | Manchester (IEEE 802.3) transmitter | 10 | every edge on the half-bit grid |
+| `fw/manchester_rx.s` | Manchester receiver with clock recovery in firmware | 34 | transmitter clock 10% fast to 30% slow |
 | `fw/crc16.s` | CRC-16/USB with the `lfsr` instruction | 17 | check value 0xB4C8 |
 | `fw/turnaround.s` | bidirectional pin drive / release | 17 | read-back after each change |
 

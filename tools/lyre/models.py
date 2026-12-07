@@ -361,6 +361,65 @@ class I2cCtrl:
         return not s.plan
 
 
+class ManchesterMon:
+    """Decodes IEEE 802.3 Manchester from a chip output whose half bit is `half` clocks: locks
+    on the first rising edge (the mid-bit edge of the first preamble bit) and then samples every
+    half bit. Also records every interval between edges (`gaps`)."""
+    def __init__(s, pin, half):
+        s.pin, s.half, s.halves, s.gaps = pin, half, [], []
+        s.last, s.t, s.since = 0, None, None
+
+    def step(s, p):
+        v = p.get(s.pin)
+        if s.since is not None:
+            s.since += 1
+        if v != s.last:
+            if s.since is not None:
+                s.gaps.append(s.since)
+            s.since = 0
+            if s.t is None and v:
+                s.t, s.halves = 0, [0]            # first edge: the first bit was low, then high
+        if s.t is not None:
+            s.t += 1
+            if s.t % s.half == s.half // 2:
+                s.halves.append(v)
+        s.last = v
+
+    def data(s):
+        """Bytes after the start byte 0xD5 (LSB first): pairs (first half, second half)."""
+        h = s.halves
+        bits = [h[i + 1] for i in range(0, len(h) - 1, 2) if h[i] != h[i + 1]]
+        for k in range(len(bits) - 7):
+            if sum(b << j for j, b in enumerate(bits[k:k + 8])) == 0xD5:
+                rest = bits[k + 8:]
+                return bytes(sum(b << j for j, b in enumerate(rest[i:i + 8])) for i in range(0, len(rest) - 7, 8))
+        return None
+
+
+class ManchesterDrv:
+    """Sends IEEE 802.3 Manchester frames whose bit lasts `bit` clocks, which need not be an
+    integer: this is how a transmitter with a different clock is modelled. Idles low."""
+    def __init__(s, pin, bit):
+        s.pin, s.bit, s.plan = pin, bit, []
+
+    def send(s, data):
+        levels, t = [], 0.0
+        for byte in data:
+            for k in range(8):
+                b = byte >> k & 1
+                for half in (1 - b, b):
+                    t += s.bit / 2
+                    levels += [half] * (round(t) - len(levels))
+        s.plan += levels + [0] * round(4 * s.bit)
+
+    def step(s, p):
+        p.put(s.pin, s.plan.pop(0) if s.plan else 0)
+
+    @property
+    def idle(s):
+        return not s.plan
+
+
 class Bench:
     """Golden model + external models, for developing firmware without an RTL simulator."""
     def __init__(s, *models):

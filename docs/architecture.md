@@ -75,7 +75,9 @@ reloads `T = PERIOD`. So:
 
 `thalf` (`T = PERIOD/2`) and `tld r` (`T = r`) re-phase the timer. The UART receiver is the
 smallest example: wait for the start edge, `thalf`, and every following `@ shi` samples
-mid-bit. The same idiom, repeated on every edge, is a digital PLL for self-clocked codes.
+mid-bit. The same idiom, repeated on every edge, is a digital PLL for self-clocked codes:
+`fw/manchester_rx.s` re-phases on every mid-bit edge and decodes a transmitter whose clock
+is 10% fast to 30% slow.
 
 ### Deadlines
 

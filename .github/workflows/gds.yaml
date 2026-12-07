@@ -7,6 +7,10 @@ on:
     paths:
       - "src/**"
       - "info.yaml"
+    # review branches may change anything, including src/, without starting a layout run
+    branches-ignore:
+      - "review/**"
+      - "review-**"
   workflow_dispatch:
 
 jobs:

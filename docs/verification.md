@@ -156,7 +156,7 @@ not safely killed until the coverage model has a bin that explains why.
 | 1 (Dec 4, 3 h 40 min) | as above, `CLOCK_PERIOD` 16 ns | Placed and routed: 42% utilisation, 65% global-routing demand, routing DRC, Magic DRC and LVS clean, no hold violations. **Failed: setup violations at the slow corner** (1.08 V, 125 C). Typical and fast corners met timing at 62.5 MHz. Max-slew and max-capacitance warnings at all corners. |
 | 2 (Dec 4, 45 min) | fetch both successors one clock early (two memory read ports per engine), 20 ns | Logic depth at the slow corner fell from 9.7 to 5.8 ns (Yosys/ABC estimate), but the extra read ports took wire length from 4.3 m to 7.4 m and routing demand to 116% (Metal3 168%). **Failed: detailed routing could not connect the design.** |
 | 3 (Dec 4, 5 h 6 min) | design of run 1, `CLOCK_PERIOD` 30 ns | **Passed.** 47.7% utilisation after timing repair, 65% global-routing demand, 4.3 m of wire. No setup or hold violations at any corner; routing DRC, Magic DRC and LVS clean. The official gate-level test (`gl_test`, on the hardened netlist) passed. Tiny Tapeout precheck passed. Max-slew and max-capacitance warnings at all corners (warnings, not errors; worth cleaning up). |
-| 4 (Dec 7) | run 3 plus a reset synchroniser (2 flip-flops), 30 ns | RUN4_RESULT |
+| 4 (Dec 7) | run 3 plus a reset synchroniser (2 flip-flops), 30 ns | In progress (started December 7, 06:42 UTC). |
 
 What the runs taught us: the clock is set by one loop, "read the 128-word program memory,
 execute, choose the next pc", and in flip-flop memory the wires of that read dominate.

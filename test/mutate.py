@@ -44,6 +44,7 @@ MUTANTS = [
     (T, "(od_all[ib] ? ~vb : oe_all[ib])", "oe_all[ib]", "open-drain mode ignored"),
     (T, "((flags & ~fclr) | fset) ^ ftgl", "((flags | fset) & ~fclr) ^ ftgl", "flag clear beats set"),
     (T, "ui_s <= ui_s1;", "ui_s <= ui_in;", "one synchroniser stage missing"),
+    (T, "wire rst_ni = rst_s[1];", "wire rst_ni = rst_n;", "reset synchroniser bypassed"),
     (T, "wire       vo = out_all[io] ^ mo[6];", "wire       vo = out_all[io];", "pin invert ignored on uo"),
     (T, "(g == 0 && h_progrd && !run)", "(g == 0 && h_progrd)", "read-back steals the port from a running engine"),
     (H, "assign pop    = commit & sout[15] & space;", "assign pop    = commit & space;", "pop of an empty fifo"),

@@ -16,11 +16,12 @@ from lyre.isa import *
 from lyre.isa import OPS, MISC, ALU, SRC, EVT, SACT
 from lyre.asm import assemble, link, min_period
 from lyre.sim import Chip
-from lyre.models import Pads, UartMon, UartDrv, SpiTarget, I2cTarget
+from lyre.models import Pads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev
 
 from pathlib import Path
 FW = lambda n: (Path(__file__).resolve().parent.parent / "fw" / (n + ".s")).read_text()
 CS, SCK, MOSI = ("ui", 0), ("ui", 1), ("ui", 2)
+RST_SYNC = 2          # clocks between rst_n going high and the chip leaving reset
 FIELDS = [("pc", 8), ("r0", 16), ("r1", 16), ("r2", 16), ("r3", 16), ("t", 16), ("p", 16),
           ("out", 4), ("oe", 4), ("c", 1), ("late", 1), ("stale", 1), ("chain", 1), ("prev", 8),
           ("cnt", 8), ("step", 1), ("txn", 3), ("rxn", 3), ("run", 1), ("rst", 1)]
@@ -64,13 +65,13 @@ class Env:
                 if s.n < 6:
                     continue
             uo, uio_o, uio_oe = int(d.uo_out.value), int(d.uio_out.value), int(d.uio_oe.value)
-            if s.iss and s.n > 6:
+            if s.iss and s.n > 6 + RST_SYNC:
                 s._compare(uo, uio_o, uio_oe)
             s.pads.update(uo, uio_o, uio_oe)
             for m in s.models:
                 m.step(s.pads)
             d.ui_in.value, d.uio_ext.value = s.pads.ui, s.pads.ext
-            if s.iss:                                     # mirror the host port's bus activity
+            if s.iss and s.n >= 6 + RST_SYNC:             # mirror the host port's bus activity
                 wr = pop = None
                 if int(c.h_wr.value):
                     wr = (int(c.h_space.value), int(c.h_addr.value), int(c.h_wdata.value))
@@ -299,6 +300,43 @@ async def test_all_protocols_at_once(dut):
     assert await env.recv(1, 3) == [0x31, 0x32, 0x33]
     await env.until(lambda: len(mon.bytes) == 2)
     assert mon.bytes == [0x4C, 0x59] and mon.exact and i2c.ptr == 7
+    for e in range(4):
+        assert not (await env.rd(e << 4 | R_CTRL))[0] & 0x10, f"engine {e} missed a deadline"
+
+
+@cocotb.test()
+async def test_four_more_protocols(dut):
+    """WS2812 LEDs, 1-Wire, SPI in the target role and a PS/2 receiver, concurrently. None of
+    them needed a hardware change: they are firmware for the same chip."""
+    # WS2812 third of a bit (one LED byte = 24 ticks must outlast one host FIFO write, 128
+    # clocks here); 1-Wire microsecond
+    tick, us = 8, 4
+    leds = Ws2812Mon(("uo", 5), thr=3 * tick // 2, latch=20 * tick)
+    ow = OneWireDev(("uio", 5), us, nwrite=1, reply=[0xB7])
+    spi = SpiCtrl(cs=("ui", 6), sck=("ui", 4), mosi=("ui", 5), miso=("uio", 4), half=10)
+    kbd = Ps2Dev(clk=("uio", 2), data=("uio", 3), half=30)
+    env = await Env(dut).start(leds, ow, spi, kbd)
+    image, entry = link({n: FW(n) for n in ("ws2812", "onewire", "spi_target", "ps2_rx")})
+    dut._log.info(f"image: {len(image)} of {1 << AW} words")
+    await env.load(image)
+    await env.setup(0, entry["ws2812"], tick - 1, pins={5: 0})
+    await env.setup(1, entry["onewire"], us - 1, ins=(UIO(5), 0, 0, 0), od=1, oinit=1, pins={13: 0})
+    await env.setup(2, entry["spi_target"], 0, ins=(UI(4), UI(5), UI(6), 0), pins={12: 0})
+    await env.setup(3, entry["ps2_rx"], 0, ins=(UIO(2), UIO(3), 0, 0))
+    await env.push(2, 0xA1, 0xB2, 0xC3)                      # SPI replies, ready before the frame
+    await env.push(0, 0x00, 0xFF, 0x5A)                      # one LED: green 0, red 255, blue 0x5A
+    await env.push(1, 0)                                     # 1-Wire reset
+    spi.send([0x10, 0x20, 0x30])
+    kbd.send(0x1C, 0xF0, 0x1C)
+    assert await env.recv(1, 1) == [0]                       # presence
+    await env.push(1, 1, 0xCC)
+    assert await env.recv(1, 1) == [0xCC]
+    await env.push(1, 1, 0xFF)
+    assert await env.recv(1, 1) == [0xB7] and ow.written == [0xCC]
+    assert await env.recv(3, 3) == [0x1C, 0xF0, 0x1C]
+    await env.until(lambda: spi.idle and leds.frames)
+    assert await env.recv(2, 3) == [0x10, 0x20, 0x30] and spi.got == [0xA1, 0xB2, 0xC3]
+    assert leds.frames == [bytes([0x00, 0xFF, 0x5A])] and set(leds.periods) == {3 * tick}
     for e in range(4):
         assert not (await env.rd(e << 4 | R_CTRL))[0] & 0x10, f"engine {e} missed a deadline"
 

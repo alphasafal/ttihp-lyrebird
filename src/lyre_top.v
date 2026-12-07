@@ -20,10 +20,19 @@ module lyre_top #(
 );
   localparam [15:0] ID = 16'h4C59;  // "LY"
 
+  // ----------------------------------------------------------- reset
+  // Reset is applied at once (asynchronously) but released in step with the clock, so no
+  // flip-flop leaves reset a clock earlier or later than the others.
+  reg [1:0] rst_s;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) rst_s <= 2'b00;
+    else rst_s <= {rst_s[0], 1'b1};
+  wire rst_ni = rst_s[1];
+
   // ------------------------------------------------------ input synchronisers
   reg [7:0] ui_s1, ui_s, uio_s1, uio_s;
-  always @(posedge clk or negedge rst_n)
-    if (!rst_n) begin
+  always @(posedge clk or negedge rst_ni)
+    if (!rst_ni) begin
       ui_s1 <= 8'd0; ui_s <= 8'd0; uio_s1 <= 8'd0; uio_s <= 8'd0;
     end else begin
       ui_s1 <= ui_in; ui_s <= ui_s1; uio_s1 <= uio_in; uio_s <= uio_s1;
@@ -35,7 +44,7 @@ module lyre_top #(
   wire [15:0] h_wdata;
   reg  [15:0] h_rdata;
   lyre_host host (
-      .clk(clk), .rst_n(rst_n), .csn(ui_s[0]), .sck(ui_s[1]), .mosi(ui_s[2]), .miso(miso),
+      .clk(clk), .rst_n(rst_ni), .csn(ui_s[0]), .sck(ui_s[1]), .mosi(ui_s[2]), .miso(miso),
       .wr(h_wr), .pop(h_pop), .space(h_space), .progrd(h_progrd),
       .addr(h_addr), .wdata(h_wdata), .rdata(h_rdata));
 
@@ -65,7 +74,7 @@ module lyre_top #(
         wire [AW-1:0] fa = (g == 0 && h_progrd && !run) ? h_addr[AW-1:0] : pc;
         wire [15:0]   ir = mem[fa];
         lyre_unit #(.AW(AW)) unit (
-            .clk(clk), .rst_n(rst_n), .wr(h_wr & sel), .pop(h_pop & sel), .ra(h_addr[3:0]),
+            .clk(clk), .rst_n(rst_ni), .wr(h_wr & sel), .pop(h_pop & sel), .ra(h_addr[3:0]),
             .wd(h_wdata), .rd(rd_all[16*g+:16]), .pc(pc), .ir(ir), .insrc(insrc),
             .out(out_all[4*g+:4]), .oe(oe_all[4*g+:4]), .od(od_all[4*g+:4]),
             .f_clr(fclr_all[8*g+:8]), .f_set(fset_all[8*g+:8]), .f_tgl(ftgl_all[8*g+:8]),
@@ -91,8 +100,8 @@ module lyre_top #(
   wire [7:0] ftgl = ftgl_all[7:0] | ftgl_all[15:8] | ftgl_all[23:16] | ftgl_all[31:24];
   wire       h_reg = h_wr & h_space;
 
-  always @(posedge clk or negedge rst_n)
-    if (!rst_n) flags <= 8'd0;
+  always @(posedge clk or negedge rst_ni)
+    if (!rst_ni) flags <= 8'd0;
     else if (h_reg & (h_addr == 8'h50)) flags <= h_wdata[7:0];
     else flags <= ((flags & ~fclr) | fset) ^ ftgl;
 
@@ -100,8 +109,8 @@ module lyre_top #(
   // pinmap[k] = {invert, idle level, slot[1:0], engine[1:0], enable}; k = 0..7 uo_out, 8..15 uio
   reg [6:0] pinmap[0:15];
   integer i;
-  always @(posedge clk or negedge rst_n)
-    if (!rst_n) for (i = 0; i < 16; i = i + 1) pinmap[i] <= 7'd0;
+  always @(posedge clk or negedge rst_ni)
+    if (!rst_ni) for (i = 0; i < 16; i = i + 1) pinmap[i] <= 7'd0;
     else if (h_reg & (h_addr[7:4] == 4'h4)) pinmap[h_addr[3:0]] <= h_wdata[6:0];
 
   genvar k;

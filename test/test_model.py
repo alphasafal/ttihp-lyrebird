@@ -6,7 +6,7 @@ import os, random, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 from lyre.isa import *
 from lyre.asm import assemble, link, min_period
-from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget
+from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev
 
 from pathlib import Path
 FW = lambda n: (Path(__file__).resolve().parent.parent / "fw" / (n + ".s")).read_text()
@@ -158,6 +158,92 @@ def test_crc16_usb_with_lfsr_instruction():
         b.until(lambda: len(b.chip.u[0].rx) == 2)
         assert b.pop(0) | b.pop(0) << 8 == crc16_usb(msg)
         assert not b.chip.u[0].run                      # halt stopped the engine
+
+def test_ws2812():
+    """Bit timing is exact for PERIOD >= 4: between bytes four free instructions run (djnz,
+    jmp, pull, ldi) and a pull ends a timing chain, so the analyser does not flag it."""
+    for period in (4, 13):
+        tick = period + 1
+        mon = Ws2812Mon(("uo", 5), thr=3 * tick // 2, latch=20 * tick)
+        b = Bench(mon)
+        b.load(assemble(FW("ws2812"))[0])
+        setup(b, 0, 0, period, pins={5: 0})
+        leds = [0x12, 0xFF, 0x00, 0xA5, 0x3C, 0x81]
+        for x in leds:
+            b.until(lambda: len(b.chip.u[0].tx) < 4)
+            b.push(0, x)
+        b.until(lambda: mon.frames, 4000 * tick)
+        assert mon.frames == [bytes(leds)]
+        assert set(mon.periods) == {3 * tick}                # every bit exactly 3 ticks long
+        assert not b.chip.u[0].late
+
+def onewire_bench(us, reply=(0x5A,)):
+    dev = OneWireDev(("uio", 5), us, nwrite=2, reply=reply)
+    b = Bench(dev)
+    b.load(assemble(FW("onewire"))[0])
+    setup(b, 0, 0, us - 1, ins=(UIO(5), 0, 0, 0), od=1, oinit=1, pins={13: 0})
+    return b, dev
+
+def test_onewire():
+    for us in (4, 33):                                     # 33 = standard speed at 33 MHz
+        b, dev = onewire_bench(us)
+        b.push(0, 0)                                       # reset
+        b.until(lambda: b.chip.u[0].rx, 2000 * us)
+        assert b.pop(0) == 0 and dev.resets == 1           # device present
+        for x in (0xCC, 0x44):                             # e.g. SKIP ROM, CONVERT T
+            b.push(0, 1, x)
+            b.until(lambda: b.chip.u[0].rx, 1000 * us)
+            assert b.pop(0) == x                           # a write reads back what it wrote
+        b.push(0, 1, 0xFF)                                 # read a byte
+        b.until(lambda: b.chip.u[0].rx, 1000 * us)
+        assert b.pop(0) == 0x5A and dev.written == [0xCC, 0x44]
+        assert not b.chip.u[0].late
+    b = Bench()                                            # nobody on the bus: pull-up only
+    b.load(assemble(FW("onewire"))[0])
+    setup(b, 0, 0, 3, ins=(UIO(5), 0, 0, 0), od=1, oinit=1, pins={13: 0})
+    b.push(0, 0)
+    b.until(lambda: b.chip.u[0].rx, 10000)
+    assert b.pop(0) == 1
+
+def spi_target_run(half, data, reply):
+    ctl = SpiCtrl(cs=("ui", 6), sck=("ui", 4), mosi=("ui", 5), miso=("uio", 4), half=half)
+    b = Bench(ctl)
+    b.load(assemble(FW("spi_target"))[0])
+    setup(b, 0, 0, 0, ins=(UI(4), UI(5), UI(6), 0), pins={12: 0})
+    b.tick(10)
+    b.push(0, *reply)
+    ctl.send(data)
+    b.until(lambda: ctl.idle, 100000)
+    b.tick(20)
+    got = []
+    while (v := b.pop(0)) is not None:
+        got.append(v)
+    return ctl, got, b
+
+def test_spi_target():
+    """The chip as the peripheral. Works down to 8 clocks per SCK half period."""
+    for half in (8, 12, 40):
+        data, reply = [random.randrange(256) for _ in range(3)], [random.randrange(256) for _ in range(3)]
+        ctl, got, b = spi_target_run(half, data, reply)
+        assert got == data and ctl.got == reply, (half, got, data, ctl.got, reply)
+        assert not b.chip.pads()[2] >> 4 & 1               # MISO released after the frame
+    ctl, got, b = spi_target_run(6, [0x5A, 0x3C], [0xC3, 0x99])   # too fast: must fail, not pass by luck
+    assert (got, ctl.got) != ([0x5A, 0x3C], [0xC3, 0x99])
+
+def test_ps2_receiver():
+    dev = Ps2Dev(clk=("uio", 2), data=("uio", 3), half=40)
+    b = Bench(dev)
+    b.load(assemble(FW("ps2_rx"))[0])
+    setup(b, 0, 0, 0, ins=(UIO(2), UIO(3), 0, 0))
+    dev.send(0x1C, 0xF0, 0x1C)                            # 'A' pressed and released
+    dev.send(0x55, bad_parity=True)                        # dropped
+    dev.send(0x29)
+    b.until(lambda: dev.idle, 100000)
+    b.tick(50)
+    got = []
+    while (v := b.pop(0)) is not None:
+        got.append(v)
+    assert got == [0x1C, 0xF0, 0x1C, 0x29]
 
 def test_deadline_analysis_matches_hardware_monitor():
     """The assembler's static bound and the chip's LATE flag must agree: at PERIOD = bound the

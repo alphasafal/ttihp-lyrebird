@@ -179,6 +179,140 @@ class I2cTarget:
                 p.put(s.sda, 1)
 
 
+class Ws2812Mon:
+    """WS2812 LED strip input: a high pulse longer than `thr` clocks is a 1. The line low for
+    `latch` clocks ends a frame. Also records the clocks between bit starts (`periods`)."""
+    def __init__(s, pin, thr, latch):
+        s.pin, s.thr, s.latch = pin, thr, latch
+        s.bits, s.frames, s.periods = [], [], []
+        s.hi = s.lo = s.last = 0
+        s.since = None
+
+    def step(s, p):
+        v = p.get(s.pin)
+        if s.since is not None:
+            s.since += 1
+        if v and not s.last:
+            if s.bits and s.since is not None:
+                s.periods.append(s.since)
+            s.since = 0
+        if v:
+            s.hi += 1; s.lo = 0
+        else:
+            if s.last:
+                s.bits.append(int(s.hi > s.thr)); s.hi = 0
+            s.lo += 1
+            if s.lo == s.latch and s.bits:
+                b = s.bits
+                s.frames.append(bytes(sum(x << (7 - k) for k, x in enumerate(b[i:i + 8])) for i in range(0, len(b), 8)))
+                s.bits, s.since = [], None
+        s.last = v
+
+
+class OneWireDev:
+    """1-Wire device on an open-drain line. Answers a reset with a presence pulse, records the
+    first `nwrite` bytes written after it, then answers read slots with `reply` (LSB first).
+    `us` = clocks per microsecond."""
+    def __init__(s, pin, us, nwrite, reply):
+        s.pin, s.us, s.nwrite, s.reply = pin, us, nwrite, list(reply)
+        s.written, s.resets = [], 0
+        s.last, s.mlow, s.t, s.hold, s.wait = 1, 0, None, 0, 0
+        s._clear()
+
+    def _clear(s):
+        s.bits, s.nbytes, s.rbits = [], 0, []
+
+    def _pull(s, p, clocks):
+        p.put(s.pin, 0); s.hold = clocks
+
+    def step(s, p):
+        us, v = s.us, p.get(s.pin)
+        mine = s.hold > 0
+        if s.hold:
+            s.hold -= 1
+            if not s.hold:
+                p.put(s.pin, 1)
+        elif s.wait:
+            s.wait -= 1
+            if not s.wait:
+                s._pull(p, 120 * us)                    # presence pulse
+        if not v and not mine:
+            s.mlow += 1
+        if v and not s.last and s.mlow > 400 * us:      # end of a reset pulse
+            s.resets += 1; s._clear(); s.t = None; s.wait = 20 * us
+        if v:
+            s.mlow = 0
+        if not v and s.last and not mine and not s.wait:  # the controller starts a slot
+            s.t = 0
+            if s.nbytes >= s.nwrite:                    # read slot
+                if not s.rbits:
+                    byte = s.reply.pop(0) if s.reply else 0xFF
+                    s.rbits = [byte >> k & 1 for k in range(8)]
+                if not s.rbits.pop(0):
+                    s._pull(p, 30 * us)
+        elif s.t is not None:
+            s.t += 1
+            if s.t == 30 * us and s.nbytes < s.nwrite and s.mlow < 100 * us:
+                s.bits.append(v)
+                if len(s.bits) == 8:
+                    s.written.append(sum(b << k for k, b in enumerate(s.bits)))
+                    s.bits, s.nbytes = [], s.nbytes + 1
+        s.last = v
+
+
+class SpiCtrl:
+    """SPI controller, mode 0, MSB first, driving a chip that acts as the target.
+    `half` = clocks per SCK half period. send() queues one frame; `got` collects MISO bytes."""
+    def __init__(s, cs, sck, mosi, miso, half):
+        s.cs, s.sck, s.mosi, s.miso, s.half = cs, sck, mosi, miso, half
+        s.plan, s.got, s.sh, s.n = [], [], 0, 0
+
+    def send(s, data):
+        h = s.half
+        s.plan += [(0, 0, data[0] >> 7, 0)] * h
+        for i, byte in enumerate(data):
+            for k in range(7, -1, -1):
+                s.plan += [(0, 1, byte >> k & 1, 1)] + [(0, 1, byte >> k & 1, 0)] * (h - 1)
+                nxt = byte >> (k - 1) & 1 if k else (data[i + 1] >> 7 if i + 1 < len(data) else 0)
+                s.plan += [(0, 0, nxt, 0)] * h
+        s.plan += [(1, 0, 0, 0)] * (2 * h)
+
+    def step(s, p):
+        cs, sck, mosi, sample = s.plan.pop(0) if s.plan else (1, 0, 0, 0)
+        if sample:                                      # rising edge: read MISO first
+            s.sh, s.n = (s.sh << 1 | p.get(s.miso)) & 255, s.n + 1
+            if s.n == 8:
+                s.got.append(s.sh); s.n = 0
+        p.put(s.cs, cs); p.put(s.sck, sck); p.put(s.mosi, mosi)
+
+    @property
+    def idle(s):
+        return not s.plan
+
+
+class Ps2Dev:
+    """PS/2 device: sends frames (start 0, 8 data bits LSB first, odd parity, stop 1) on
+    open-collector CLK and DATA. Data changes while CLK is high; the host reads on CLK falling."""
+    def __init__(s, clk, data, half):
+        s.clk, s.data, s.half, s.plan = clk, data, half, []
+
+    def send(s, *codes, bad_parity=False):
+        for c in codes:
+            bits = [0] + [c >> k & 1 for k in range(8)]
+            bits += [(sum(bits) + 1 + bad_parity) & 1, 1]
+            for b in bits:
+                s.plan += [(1, b)] * s.half + [(0, b)] * s.half
+            s.plan += [(1, 1)] * (4 * s.half)
+
+    def step(s, p):
+        clk, d = s.plan.pop(0) if s.plan else (1, 1)
+        p.put(s.clk, clk); p.put(s.data, d)
+
+    @property
+    def idle(s):
+        return not s.plan
+
+
 class Bench:
     """Golden model + external models, for developing firmware without an RTL simulator."""
     def __init__(s, *models):

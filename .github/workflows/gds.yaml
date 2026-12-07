@@ -44,6 +44,8 @@ jobs:
 
   viewer:
     needs: gds
+    # GitHub Pages is not available for private repositories on the free plan
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-26.04
     permissions:
       pages: write # to deploy to Pages

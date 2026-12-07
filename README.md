@@ -26,8 +26,8 @@ bit:  @ sho   r0, lsb, 0      ; one data bit per tick
         jmp   loop
 ```
 
-That is a complete UART transmitter. On the golden model it is bit-exact from 300 baud to
-clk/2; on the RTL it is tested at 115200 baud and at clk/16.
+That is a complete UART transmitter. On the golden model it is bit-exact from 200,000 clocks
+per bit down to 2; on the RTL it is tested at 115200 baud and at clk/16.
 
 ## Status (December 4, 2026)
 
@@ -40,11 +40,30 @@ Getting there took three layout runs; see `docs/verification.md`, "Layout runs".
 | | |
 |---|---|
 | Engines | 4, running concurrently, 128 shared program words |
-| Firmware so far | UART TX (8 words), UART RX (9), SPI controller in modes 0-3 (13), I2C controller with clock stretching (55), CRC-16 (17), pin turnaround (17) |
-| All four protocols at once | 85 of 128 words |
-| Tests | 9 RTL tests and 9 model tests pass; RTL and golden model compared on every clock (about 660,000 per run); 171/171 coverage bins; 34 of 35 planted bugs caught and the other one has no observable effect; timing guarantee proved for all programs |
-| Size | 17,189 cells, 3,270 flip-flops, 0.41 mm2 of cells (Yosys estimate) = 33% of the 8x4 tile; 42% utilisation after layout (first run) |
+| Protocols so far | 9 protocols in 12 programs, all firmware for the same chip; see the table below |
+| Four at once | UART TX + UART RX + SPI + I2C in 85 of 128 words; WS2812 + 1-Wire + SPI target + PS/2 in 81 |
+| Tests | 11 RTL tests and 14 model tests pass; RTL and golden model compared on every clock (about 710,000 per run); 171/171 coverage bins; 35 of 36 planted bugs caught and the other one has no observable effect; timing guarantee proved for all programs |
+| Size | 17,258 cells, 3,272 flip-flops, 0.41 mm2 of cells (Yosys estimate) = 33% of the 8x4 tile; 42% utilisation after layout (first run) |
 | Speed | 33 MHz signed off at the slow corner (1.08 V, 125 C); the first layout run met 62.5 MHz at the typical corner (1.2 V, 25 C) |
+
+## Protocols
+
+Every one of these is a program for the same four engines; none needed a hardware change.
+Each is tested against an independent model of the device on the other end of the wire.
+
+| Program | Role | Words | Tested |
+|---|---|---|---|
+| `fw/uart_tx.s` | UART transmitter, 8N1 | 8 | every bit exact to the clock, from 200,000 clocks per bit (165 baud at 33 MHz) to 2 (clk/2) |
+| `fw/uart_rx.s` | UART receiver, 8N1 | 9 | start-bit re-phasing, framing errors dropped |
+| `fw/spi_cpha0.s`, `fw/spi_cpha1.s` | SPI controller, modes 0-3 | 13, 12 | SCK up to clk/4 (writes), clk/6 (reads) |
+| `fw/spi_target.s` | SPI target (peripheral), mode 0 | 16 | SCK half period down to 8 clocks |
+| `fw/i2c_ctrl.s` | I2C controller | 55 | 100 and 400 kHz, repeated start, NAK, clock stretching |
+| `fw/i2c_target.s` | I2C target (peripheral), 7-bit address | 48 | ignores other addresses; repeated start; to 400 kHz at 33 MHz |
+| `fw/onewire.s` | 1-Wire controller | 34 | reset/presence, write and read slots, empty bus |
+| `fw/ws2812.s` | WS2812 / NeoPixel LED driver | 8 | pulse widths decoded, every bit exactly 3 ticks |
+| `fw/ps2_rx.s` | PS/2 keyboard/mouse receiver | 23 | parity and framing errors dropped |
+| `fw/crc16.s` | CRC-16/USB with the `lfsr` instruction | 17 | check value 0xB4C8 |
+| `fw/turnaround.s` | bidirectional pin drive / release | 17 | read-back after each change |
 
 ## Try it
 

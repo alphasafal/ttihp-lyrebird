@@ -19,15 +19,15 @@ From the competition page and FAQ:
 | Describe AI usage | Do it openly and in detail. See "AI usage" below. |
 | Fewer protocols with strong architecture and verification can still compete | Do not chase protocol count at the cost of proof. |
 
-## Where the entry stands (December 4)
+## Where the entry stands (December 7)
 
 Done and tested (see `docs/verification.md` for the evidence):
 
 * Architecture and instruction set, four engines, any-pin mapping, host port with debug.
 * Assembler with static deadline analysis; cycle-accurate golden model.
-* Firmware: UART TX, UART RX, SPI controller (all four modes), I2C controller with clock
-  stretching, CRC-16, bidirectional pin turnaround. All four protocols run at the same time in
-  85 of 128 words.
+* Firmware: UART TX, UART RX, SPI controller (all four modes), SPI target, I2C controller
+  with clock stretching, I2C target, 1-Wire, WS2812, PS/2 receiver, CRC-16, bidirectional pin
+  turnaround. Four protocols run at the same time in 85 of 128 words.
 * RTL passes all tests in simulation, in lock-step with the golden model; 34 of 35 planted
   bugs caught, the last one has no observable effect.
 * **GDS done**: the Tiny Tapeout flow passes on 8x4 tiles at 33 MHz worst case (62.5 MHz met
@@ -38,7 +38,7 @@ Done and tested (see `docs/verification.md` for the evidence):
 Not done:
 
 * Nothing has run on an FPGA or on real hardware.
-* No USB, no Ethernet, no target (peripheral) roles.
+* No USB, no Ethernet.
 * Program memory is small (128 words) and there is no data memory.
 * Max-slew and max-capacitance warnings in the layout (not errors).
 
@@ -62,21 +62,22 @@ Not done:
 6. Find one or two teammates (teams are strongly recommended): one who knows digital design
    or VLSI, one who will own the write-up and the demo.
 
-### Week 2 (Dec 10 - 16): finish the hardware
+### Week 2 (Dec 7 - 16): finish the hardware
 
-Last week for RTL features. Candidates, in order of value:
+Last week for RTL features. Done on December 7: SPI and I2C targets (the first target roles),
+1-Wire, WS2812, PS/2 receiver, all as firmware; a reset synchroniser; the Pages viewer skipped while
+the repository is private. Still open, in order of value:
 
 1. **Memory.** Decide between 192/256 words in latches and an IHP SRAM macro (the FAQ links a
    walkthrough). More program space is more flexibility, and USB needs it. A denser memory
    also has shorter wires, which is where the clock speed went (see "Layout runs").
+   **Every layout run costs about 5 hours of Actions minutes: batch hardware changes.**
 2. **Data memory instructions** (`ldm`/`stm`): program memory doubles as data memory for
-   tables, descriptors and packet buffers.
-3. Target roles in firmware: SPI target, I2C target (uses the two-event `wait`).
-4. Three small protocols that show range: 1-Wire, WS2812, PS/2.
-5. A loader for the demo board's RP2350 (MicroPython, hardware SPI0) and, if you can get an
-   iCE40 or similar board, the same thing running on an FPGA.
-6. Small hardening items: a reset synchroniser, and a decision on what an illegal opcode
-   should do (today it is a `nop`).
+   tables, descriptors and packet buffers. Note the lesson of layout run 2: an extra memory
+   read port per engine did not route. This has to reuse the existing port.
+3. Try the board driver on a real demo board if you can borrow one (any Tiny Tapeout board
+   with an RP2350 runs the MicroPython SDK), or put the design on an iCE40/ECP5 FPGA.
+4. Decide what an illegal opcode should do (today it is a `nop`).
 
 Every RTL change must keep `make`, `test/mutate.py` and `formal/run.sh` green, and the golden
 model changes in the same commit as the RTL.

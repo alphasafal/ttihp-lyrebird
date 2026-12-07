@@ -144,6 +144,8 @@ UART receiver with start-bit re-phasing (9 words): see `fw/uart_rx.s`.
 SPI controller in all four modes (13 and 12 words): `fw/spi_cpha0.s`, `fw/spi_cpha1.s`.
 Bidirectional pin turnaround (17 words): `fw/turnaround.s`.
 I2C controller with clock stretching (55 words): `fw/i2c_ctrl.s`.
+SPI target (16 words), I2C target (48), 1-Wire controller (34), WS2812 LED driver (8), PS/2
+receiver (23): `fw/spi_target.s`, `fw/i2c_target.s`, `fw/onewire.s`, `fw/ws2812.s`, `fw/ps2_rx.s`.
 
 CRC-16 (USB polynomial, reflected 0xA001) over the bits being shifted in, one instruction per
 bit on top of the receive loop:

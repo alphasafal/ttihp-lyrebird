@@ -313,6 +313,54 @@ class Ps2Dev:
         return not s.plan
 
 
+class I2cCtrl:
+    """I2C controller on open-drain SCL/SDA (does not support clock stretching).
+    `half` = clocks per SCL half period. Queue start(), write(), read(), stop(); results land
+    in `acks` (True = acknowledged) and `got` (bytes read)."""
+    def __init__(s, scl, sda, half):
+        s.scl, s.sda, s.half, s.plan, s.acks, s.got, s.sh, s.n = scl, sda, half, [], [], [], 0, 0
+
+    def _seg(s, scl, sda, n, mark=None):
+        s.plan += [(scl, sda, None)] * n
+        if mark:
+            s.plan[-(n // 2) - 1] = (scl, sda, mark)            # sample in the middle
+
+    def start(s):                                                # also a repeated START
+        h = s.half
+        s._seg(0, 1, h); s._seg(1, 1, h); s._seg(1, 0, h); s._seg(0, 0, h)
+
+    def _bit(s, b, mark=None):
+        s._seg(0, b, s.half); s._seg(1, b, s.half, mark); s._seg(0, b, 1)
+
+    def write(s, byte):
+        for k in range(7, -1, -1):
+            s._bit(byte >> k & 1)
+        s._bit(1, "ack")
+
+    def read(s, nak=False):
+        for _ in range(8):
+            s._bit(1, "rd")
+        s._bit(int(nak))
+
+    def stop(s):
+        h = s.half
+        s._seg(0, 0, h); s._seg(1, 0, h); s._seg(1, 1, 2 * h)
+
+    def step(s, p):
+        scl, sda, mark = s.plan.pop(0) if s.plan else (1, 1, None)
+        if mark == "ack":
+            s.acks.append(not p.get(s.sda))
+        elif mark == "rd":
+            s.sh, s.n = (s.sh << 1 | p.get(s.sda)) & 255, s.n + 1
+            if s.n == 8:
+                s.got.append(s.sh); s.n = 0
+        p.put(s.scl, scl); p.put(s.sda, sda)
+
+    @property
+    def idle(s):
+        return not s.plan
+
+
 class Bench:
     """Golden model + external models, for developing firmware without an RTL simulator."""
     def __init__(s, *models):

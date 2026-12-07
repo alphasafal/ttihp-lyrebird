@@ -6,7 +6,7 @@ import os, random, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 from lyre.isa import *
 from lyre.asm import assemble, link, min_period
-from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev
+from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl
 
 from pathlib import Path
 FW = lambda n: (Path(__file__).resolve().parent.parent / "fw" / (n + ".s")).read_text()
@@ -244,6 +244,29 @@ def test_ps2_receiver():
     while (v := b.pop(0)) is not None:
         got.append(v)
     assert got == [0x1C, 0xF0, 0x1C, 0x29]
+
+def i2c_target_run(half):
+    ctl = I2cCtrl(scl=("uio", 6), sda=("uio", 7), half=half)
+    b = Bench(ctl)
+    b.load(assemble(FW("i2c_target"))[0])
+    setup(b, 0, 0, 0, ins=(UIO(7), UIO(6), 0, 0), od=1, oinit=1, pins={15: 0})
+    b.push(0, 0x42 << 1, 0x11, 0x22)                       # address, then two bytes to be read
+    ctl.start(); ctl.write(0x50 << 1); ctl.stop()          # someone else's address: ignored
+    ctl.start(); ctl.write(0x42 << 1); ctl.write(0xDE); ctl.write(0xAD)
+    ctl.start(); ctl.write(0x42 << 1 | 1); ctl.read(); ctl.read(nak=True); ctl.stop()
+    b.until(lambda: ctl.idle, 400000)
+    b.tick(20)
+    got = []
+    while (v := b.pop(0)) is not None:
+        got.append(v)
+    return ctl, got
+
+def test_i2c_target():
+    """The chip as an I2C peripheral at address 0x42, against an independent controller."""
+    for half in (8, 40):                                   # 40 = 400 kHz at 33 MHz
+        ctl, got = i2c_target_run(half)
+        assert ctl.acks == [False, True, True, True, True], (half, ctl.acks)
+        assert got == [0xDE, 0xAD] and ctl.got == [0x11, 0x22], (half, got, ctl.got)
 
 def test_deadline_analysis_matches_hardware_monitor():
     """The assembler's static bound and the chip's LATE flag must agree: at PERIOD = bound the

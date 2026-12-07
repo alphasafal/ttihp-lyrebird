@@ -24,6 +24,8 @@ LYRE_SEED=7 LYRE_ROUNDS=20 COCOTB_TEST_FILTER=test_random make -B   # another se
 | `test_spi` | SPI controller, modes 0-3, against an SPI peripheral model |
 | `test_i2c` | write, repeated start, read, NAK, clock stretching, absent device |
 | `test_all_protocols_at_once` | UART TX + UART RX + SPI + I2C on four engines concurrently |
+| `test_four_more_protocols` | WS2812 + 1-Wire + SPI target + PS/2 on four engines concurrently |
+| `test_i2c_target` | the chip as an I2C peripheral for an independent controller model |
 | `test_deadline_monitor_and_debug` | LATE flag against the assembler's bound; single step; halt |
 | `test_pin_turnaround` | one bidirectional pin driven, released and driven again |
 | `test_host_races` | host and engines touching FIFOs, flags and PERIOD on the same clock |

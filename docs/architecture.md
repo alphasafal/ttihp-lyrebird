@@ -49,7 +49,7 @@ Because timing is explicit, it can be checked three ways that agree with each ot
 | Engine | `src/lyre_engine.v` | the processor; one instruction per clock |
 | Unit | `src/lyre_unit.v` | engine + its configuration registers + two 4-byte FIFOs |
 | Host port | `src/lyre_host.v` | SPI target: load, configure, FIFO data, debug |
-| Top | `src/lyre_top.v` | synchronisers, program memory, pin map, flags |
+| Top | `src/lyre_top.v` | reset and input synchronisers, program memory, pin map, flags |
 | Wrapper | `src/project.v` | Tiny Tapeout pinout |
 
 ## The engine
@@ -194,8 +194,5 @@ will give the real figures.
   pc". Fetching both successors a clock early cut that path by 40% but doubled the memory's
   read ports, and the second layout run could not route it (116% routing demand). See
   `docs/verification.md`, "Layout runs".
-* `rst_n` is used directly as an asynchronous reset. The reset state does not change under the
-  clock, so a late release on some flip-flops is harmless in simulation, but a two-flop reset
-  synchroniser should be added before tape-out.
 * The host port expects well-formed frames; SCK at clk/8 is the fastest tested, so leave margin
   on real hardware.

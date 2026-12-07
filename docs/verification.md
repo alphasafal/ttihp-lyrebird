@@ -1,6 +1,6 @@
 # Verification
 
-State of this document: results of the runs made on December 3-4, 2026 with the tools named
+State of this document: results of the runs made on December 3-7, 2026 with the tools named
 below. Re-run the commands to reproduce them; update the numbers whenever the RTL changes.
 
 ## The approach in five layers
@@ -13,7 +13,7 @@ right. Each layer below checks the layer before it from a different direction.
 | 1 | Golden model + independent device models | Is the firmware right? | `python3 test/test_model.py` |
 | 2 | RTL against device models, golden model in lock-step | Is the RTL the golden model? | `cd test && make` |
 | 3 | Functional coverage | Did the random tests go everywhere? | part of 2 |
-| 4 | Mutation testing | Would the tests notice a bug? | `python3 test/mutate.py` |
+| 4 | Mutation testing | 36 mutants, full campaign on the final code: 35 killed, 0 survived, 1 equivalent (a redundant guard in the FIFO: nothing in the design can pop an empty FIFO) |
 | 5 | Formal proof | Is the timing guarantee true for all programs? | `sh formal/run.sh` |
 
 Plus a synthesis check: the same protocol tests on the gate-level netlist.
@@ -115,15 +115,15 @@ Python 3.13.
 | Check | Result |
 |---|---|
 | Lint | Verilator `-Wall`: clean |
-| Firmware on the golden model | 9 of 9 tests pass. UART TX bit-exact at 2, 16, 32 (prescaled), 521 and 200,000 clocks per bit; UART RX including a dropped bad frame; SPI modes 0-3; I2C write, repeated start, read, NAK, absent device, with and without clock stretching; pin turnaround; CRC-16/USB check value 0xB4C8; deadline bound |
-| RTL suite | 9 of 9 tests pass (about 100 s) |
-| Lock-step | about 660,000 clocks in one run of the suite, every engine compared on every clock, no mismatch. The random test alone: 348,069 clocks, 142,428 instructions executed. Seeds 1-4 of the random test were also run during development, each about 330,000 clocks |
+| Firmware on the golden model | 14 of 14 tests pass. UART TX bit-exact from 2 to 200,000 clocks per bit (with the prescaler); UART RX including a dropped bad frame; SPI controller modes 0-3; SPI target to 8 clocks per SCK half period (and a check that 6 fails); I2C controller write, repeated start, read, NAK, absent device, with and without clock stretching; I2C target ignoring another address, write, repeated start, read with NAK; 1-Wire reset/presence, write, read, empty bus; WS2812 pulse widths and exact bit period; PS/2 with a parity error dropped; pin turnaround; CRC-16/USB check value 0xB4C8; deadline bound |
+| RTL suite | 11 of 11 tests pass (96 s), including four new protocols running at once and the I2C target |
+| Lock-step | about 710,000 clocks in one run of the suite, every engine compared on every clock, no mismatch. The random test alone: 348,069 clocks, 142,428 instructions executed. Seeds 1-4 of the random test were also run during development, each about 330,000 clocks |
 | Functional coverage | 171 of 171 bins |
-| Mutation testing | 35 mutants, full campaign on the final code: 34 killed, 0 survived, 1 equivalent (a redundant guard in the FIFO: nothing in the design can pop an empty FIFO) |
+| Mutation testing | 36 mutants, full campaign on the final code: 35 killed, 0 survived, 1 equivalent (a redundant guard in the FIFO: nothing in the design can pop an empty FIFO) |
 | Formal, all programs | 10 assertions in `lyre_engine`: bounded check to depth 12 and induction (k = 2) both pass |
 | Formal, UART TX firmware | PERIOD = 1 to depth 36 (4 min) and PERIOD = 2 to depth 46 (13 min): pass for all 256 bytes and all arrival times in the window; cover reached (a complete frame by step 27) |
-| Synthesis (Yosys, IHP sg13cmos5l) | 17,189 cells, 3,270 flip-flops, no latches, 0.406 mm2 of cells = 33% of the 1724 x 711 um tile; longest logic path 6.2 ns (typical) and 9.7 ns (slow corner) before wiring (ABC estimates). Layout results below |
-| Gate level | all 8 pin-level tests pass on the Yosys netlist with the IHP cell models |
+| Synthesis (Yosys, IHP sg13cmos5l) | 17,258 cells, 3,272 flip-flops, no latches, 0.406 mm2 of cells = 33% of the 1724 x 711 um tile; longest logic path 6.2 ns (typical) and 9.7 ns (slow corner) before wiring (ABC estimates). Layout results below |
+| Gate level | all 11 pin-level tests pass on the Yosys netlist with the IHP cell models (the `gl_test` action runs them on the real hardened netlist) |
 
 ### What mutation testing changed
 
@@ -156,6 +156,7 @@ not safely killed until the coverage model has a bin that explains why.
 | 1 (Dec 4, 3 h 40 min) | as above, `CLOCK_PERIOD` 16 ns | Placed and routed: 42% utilisation, 65% global-routing demand, routing DRC, Magic DRC and LVS clean, no hold violations. **Failed: setup violations at the slow corner** (1.08 V, 125 C). Typical and fast corners met timing at 62.5 MHz. Max-slew and max-capacitance warnings at all corners. |
 | 2 (Dec 4, 45 min) | fetch both successors one clock early (two memory read ports per engine), 20 ns | Logic depth at the slow corner fell from 9.7 to 5.8 ns (Yosys/ABC estimate), but the extra read ports took wire length from 4.3 m to 7.4 m and routing demand to 116% (Metal3 168%). **Failed: detailed routing could not connect the design.** |
 | 3 (Dec 4, 5 h 6 min) | design of run 1, `CLOCK_PERIOD` 30 ns | **Passed.** 47.7% utilisation after timing repair, 65% global-routing demand, 4.3 m of wire. No setup or hold violations at any corner; routing DRC, Magic DRC and LVS clean. The official gate-level test (`gl_test`, on the hardened netlist) passed. Tiny Tapeout precheck passed. Max-slew and max-capacitance warnings at all corners (warnings, not errors; worth cleaning up). |
+| 4 (Dec 7) | run 3 plus a reset synchroniser (2 flip-flops), 30 ns | RUN4_RESULT |
 
 What the runs taught us: the clock is set by one loop, "read the 128-word program memory,
 execute, choose the next pc", and in flip-flop memory the wires of that read dominate.

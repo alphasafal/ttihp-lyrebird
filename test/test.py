@@ -16,7 +16,7 @@ from lyre.isa import *
 from lyre.isa import OPS, MISC, ALU, SRC, EVT, SACT
 from lyre.asm import assemble, link, min_period
 from lyre.sim import Chip
-from lyre.models import Pads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev
+from lyre.models import Pads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl
 
 from pathlib import Path
 FW = lambda n: (Path(__file__).resolve().parent.parent / "fw" / (n + ".s")).read_text()
@@ -339,6 +339,22 @@ async def test_four_more_protocols(dut):
     assert leds.frames == [bytes([0x00, 0xFF, 0x5A])] and set(leds.periods) == {3 * tick}
     for e in range(4):
         assert not (await env.rd(e << 4 | R_CTRL))[0] & 0x10, f"engine {e} missed a deadline"
+
+
+@cocotb.test()
+async def test_i2c_target(dut):
+    """The chip as an I2C peripheral (address 0x42) for an independent controller model."""
+    ctl = I2cCtrl(scl=("uio", 6), sda=("uio", 7), half=12)
+    env = await Env(dut).start(ctl)
+    await env.load(assemble(FW("i2c_target"))[0])
+    await env.setup(1, 0, 0, ins=(UIO(7), UIO(6), 0, 0), od=1, oinit=1, pins={15: 0})
+    await env.push(1, 0x42 << 1, 0x11, 0x22)
+    ctl.start(); ctl.write(0x50 << 1); ctl.stop()                  # another address: ignored
+    ctl.start(); ctl.write(0x42 << 1); ctl.write(0xDE); ctl.write(0xAD)
+    ctl.start(); ctl.write(0x42 << 1 | 1); ctl.read(); ctl.read(nak=True); ctl.stop()
+    await env.until(lambda: ctl.idle)
+    assert ctl.acks == [False, True, True, True, True] and ctl.got == [0x11, 0x22]
+    assert await env.recv(1, 2) == [0xDE, 0xAD]
 
 
 @cocotb.test()

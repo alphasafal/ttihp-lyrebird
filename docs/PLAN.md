@@ -68,9 +68,20 @@ Last week for RTL features. Done on December 7: SPI and I2C targets (the first t
 1-Wire, WS2812, PS/2 receiver, all as firmware; a reset synchroniser; the Pages viewer skipped while
 the repository is private. Still open, in order of value:
 
-1. **Memory.** Decide between 192/256 words in latches and an IHP SRAM macro (the FAQ links a
-   walkthrough). More program space is more flexibility, and USB needs it. A denser memory
-   also has shorter wires, which is where the clock speed went (see "Layout runs").
+1. **Memory.** More program space is more flexibility, and USB needs it. The figures
+   (IHP sg13cmos5l typical library, Yosys; flip-flop 49 um2, latch 31 um2, 4:1 mux 38 um2):
+
+   | Option | Memory cells (estimate) | Design | Risk |
+   |---|---|---|---|
+   | today: 128 x 16 flip-flops, 4 read ports | about 0.21 mm2 | 0.41 mm2, 65% routing demand, routes | none, it passes |
+   | 192 x 16 flip-flops | about 0.31 mm2 | about 0.51 mm2 | routing demand near 85-90%; maybe |
+   | 256 x 16 latches | about 0.33 mm2 | about 0.53 mm2 | latch timing in the flow, routing near 100%; run 2 failed at 116% |
+   | SRAM macro | one access per clock | needs a per-engine macro or a new fetch scheme | a redesign |
+
+   The memory's read wiring is what limits both speed and routing (layout runs 1 and 2), so
+   more words cost more than their area suggests. Recommendation: keep 128 words for the
+   entry, and win flexibility in firmware (engines can cooperate through flags and pins) and
+   in the write-up. Revisit only with a teammate who has done physical design.
    **Every layout run costs about 5 hours of Actions minutes: batch hardware changes.**
 2. **Data memory instructions** (`ldm`/`stm`): program memory doubles as data memory for
    tables, descriptors and packet buffers. Note the lesson of layout run 2: an extra memory

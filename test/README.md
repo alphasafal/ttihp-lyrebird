@@ -20,20 +20,21 @@ LYRE_SEED=7 LYRE_ROUNDS=20 COCOTB_TEST_FILTER=test_random make -B   # another se
 | Test | Checks |
 |---|---|
 | `test_host_port` | ID, register and program-memory read-back, read-back while engine 0 runs |
-| `test_uart` | TX and RX at 115200 baud and at clk/16, exact bit timing, framing error |
+| `test_host_port_corner_cases` | a single step falling due during a program read-back; FIFO reads abandoned part-way |
+| `test_uart` | TX and RX at 115200 baud and at clk/16, exact bit timing, framing error, back-to-back frames |
 | `test_spi` | SPI controller, modes 0-3, against an SPI peripheral model |
-| `test_i2c` | write, repeated start, read, NAK, clock stretching, absent device |
+| `test_i2c` | write, repeated start, read, NAK, clock stretching, absent device; every interval on the wires within the Fast-mode minimums |
 | `test_all_protocols_at_once` | UART TX + UART RX + SPI + I2C on four engines concurrently |
-| `test_four_more_protocols` | WS2812 + 1-Wire + SPI target + PS/2 on four engines concurrently |
-| `test_i2c_target` | the chip as an I2C peripheral for an independent controller model |
+| `test_four_more_protocols` | WS2812 + 1-Wire + SPI target + PS/2 on four engines concurrently; SPI target MISO stable while SCK is high |
+| `test_i2c_target` | the chip as an I2C peripheral for an independent controller model; NAK when its FIFO is full, and recovery |
 | `test_manchester_clock_recovery` | Manchester out, and in from a transmitter 7% off frequency |
 | `test_deadline_monitor_and_debug` | LATE flag against the assembler's bound; single step; halt |
 | `test_pin_turnaround` | one bidirectional pin driven, released and driven again |
 | `test_host_races` | host and engines touching FIFOs, flags and PERIOD on the same clock |
 | `test_random_programs_lockstep` | random programs, RTL against golden model, functional coverage |
 
-In every test the golden model runs beside the RTL and all engine state is compared after
-every clock.
+In every test the golden model runs beside the RTL and all engine state, the flags and the
+output pins (except the host port's MISO) are compared after every clock.
 
 ## Gate level
 

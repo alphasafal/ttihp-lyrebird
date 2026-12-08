@@ -16,13 +16,15 @@ instruction, which makes clock recovery a three-instruction idiom instead of a h
 
 Because timing is explicit, it can be checked three ways that agree with each other:
 
-1. **Statically.** The assembler computes, for every program, the smallest `PERIOD` at which
-   no pinned instruction can ever be late (`tools/lyre-as` prints it).
+1. **Statically.** The assembler computes, for every program, a `PERIOD` at which every
+   pinned instruction is reached before its tick (`tools/lyre-as` prints it, and lists any
+   pinned instruction that also waits for the outside world, which no `PERIOD` can make safe).
 2. **In silicon.** Every engine has a sticky `LATE` flag that is set when a pinned instruction
    misses its tick. Real-time violations are visible from the host instead of silent.
-3. **Formally.** It is proved by induction, for every possible program, that pinned
-   instructions that were waiting run exactly `PERIOD + 1` clocks apart, never earlier, and
-   that `LATE` is raised if and only if one ran later (`formal/`).
+3. **Formally.** It is proved by induction, for every possible program, that a pinned
+   instruction which is ready when the timer expires runs exactly `PERIOD + 1` clocks after
+   the previous one, that none ever runs early, and that `LATE` is raised if and only if a
+   chained one ran later (`formal/`).
 
 ## Block diagram
 
@@ -64,8 +66,9 @@ pipeline and no multi-cycle instruction, so "one instruction = one clock" has no
 
 ### Time
 
-`T` counts down to zero and stops. An `@` instruction is ready when `T == 0`; executing it
-reloads `T = PERIOD`. So:
+`T` counts down to zero and stops. An `@` instruction can execute when `T == 0` and it is
+otherwise ready (a pinned `wait` needs its event, a pinned blocking `pull`/`push` its FIFO);
+executing it reloads `T = PERIOD`. So:
 
 * consecutive `@` instructions are `PERIOD + 1` clocks apart;
 * up to `PERIOD` free-running instructions fit between them;
@@ -76,8 +79,8 @@ reloads `T = PERIOD`. So:
 `thalf` (`T = PERIOD/2`) and `tld r` (`T = r`) re-phase the timer. The UART receiver is the
 smallest example: wait for the start edge, `thalf`, and every following `@ shi` samples
 mid-bit. The same idiom, repeated on every edge, is a digital PLL for self-clocked codes:
-`fw/manchester_rx.s` re-phases on every mid-bit edge and decodes a transmitter whose clock
-is 10% fast to 30% slow.
+`fw/manchester_rx.s` re-phases on every mid-bit edge and decodes a transmitter whose bit
+period is 10% shorter to 30% longer than nominal.
 
 ### Deadlines
 
@@ -86,10 +89,19 @@ at anything that waits for the outside world (`wait`, blocking `pull`/`push`) or
 timer (`thalf`, `tld`): after those, the next `@` starts a fresh chain and is never "late".
 Inside a chain, a late `@` sets the engine's `LATE` flag.
 
-The assembler does the matching analysis on the control-flow graph: the longest path of
-free-running instructions between two `@` instructions of a chain is the smallest legal
-`PERIOD`. `test_deadline_monitor_and_debug` checks that the two agree on real RTL: at the
-computed bound `LATE` stays 0, one below it `LATE` sets.
+There are two ways for an `@` to be late, and they are checked differently:
+
+* **Reached too late**: more free-running instructions sit between two `@` than the period
+  allows. This depends only on the program and `PERIOD`. The assembler bounds it on the
+  control-flow graph: the longest path of free-running instructions between two `@`
+  instructions of a chain. The bound is safe but not always exact: it does not count loop
+  iterations, so a path through a loop without `@` (a short `djnz` delay, say) is reported as
+  "cannot bound" even if a bound exists. `test_deadline_monitor_and_debug` checks the
+  analysis against real RTL: at the computed bound `LATE` stays 0, one below it `LATE` sets.
+* **Reached in time but not ready**: a pinned `wait` whose event comes after the tick, or a
+  pinned blocking `pull`/`push` whose FIFO is not ready. No `PERIOD` prevents this; it depends
+  on the outside world. The assembler lists every such instruction, and `LATE` reports it if
+  it happens inside a chain. None of the protocol firmware pins a blocking instruction.
 
 ### Events
 
@@ -114,8 +126,9 @@ Nothing about a pin is fixed except the four host pins.
   loop-back, or one engine watching another), or the 8 shared flags. All pin inputs pass
   through a two-flop synchroniser.
 * **Outputs.** Each of the 15 user output pins (7 `uo_out`, 8 `uio`) selects one slot of one
-  engine. A slot can be open-drain (1 releases, 0 pulls low: I2C, 1-Wire), and a pin can drive
-  the complement of its slot, so two pins on one slot form a differential pair.
+  engine. A slot can be open-drain (INSEL2 bits `[11:8]`: value 1 releases, 0 pulls low; the
+  direction bit is ignored, so firmware uses `set`/`clr`, not `drv`/`rel`: I2C, 1-Wire), and a
+  pin can drive the complement of its slot, so two pins on one slot form a differential pair.
 * **Flags.** Eight shared bits that any engine can set, clear or toggle and any engine can
   wait on: the way engines synchronise with each other.
 
@@ -131,7 +144,13 @@ Program-memory addresses auto-increment; register addresses do not, so one frame
 many bytes into or out of a FIFO. SCK at most clk/8 (the fastest tested).
 
 Reading program memory borrows engine 0's fetch port and is valid only while engine 0 is
-stopped.
+stopped. While the port is lent, engine 0 is frozen: a single step that falls due during the
+read waits for it to finish, so the engine never executes the word the host is reading.
+
+A FIFO read pops the byte only when the host clocks the last bit of its 16-bit word; a frame
+abandoned part-way through a word leaves the byte in the FIFO. On one clock, a full FIFO that
+is popped does not also accept a push, and a byte pushed into an empty FIFO cannot be popped
+on that same clock: either side simply sees the FIFO's state as of the previous clock.
 
 ### Registers (space 1)
 
@@ -184,7 +203,7 @@ will give the real figures.
 ## Known limits (today)
 
 * 128 instructions shared by four engines. Enough for UART TX + UART RX + SPI + I2C at once
-  (85 words); not enough for a full USB device stack. Latches or an SRAM macro are the next
+  (93 words); not enough for a full USB device stack. Latches or an SRAM macro are the next
   step (area leaves room: about a third of the 8x4 tile is used).
 * No data memory instruction yet, so tables and packet buffers must come through the FIFOs.
 * The host FIFOs are 4 bytes deep and the host port tops out near clk/16 bit/s of payload, so

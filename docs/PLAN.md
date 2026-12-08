@@ -19,7 +19,7 @@ From the competition page and FAQ:
 | Describe AI usage | Do it openly and in detail. See "AI usage" below. |
 | Fewer protocols with strong architecture and verification can still compete | Do not chase protocol count at the cost of proof. |
 
-## Where the entry stands (December 7)
+## Where the entry stands (December 8)
 
 Done and tested (see `docs/verification.md` for the evidence):
 
@@ -27,11 +27,14 @@ Done and tested (see `docs/verification.md` for the evidence):
 * Assembler with static deadline analysis; cycle-accurate golden model.
 * Firmware: UART TX, UART RX, SPI controller (all four modes), SPI target, I2C controller
   with clock stretching, I2C target, 1-Wire, WS2812, PS/2 receiver, Manchester transmitter
-  and clock-recovering receiver, CRC-16, bidirectional pin turnaround. Four protocols run at the same time in 85 of 128 words.
-* RTL passes all tests in simulation, in lock-step with the golden model; 34 of 35 planted
+  and clock-recovering receiver, CRC-16, bidirectional pin turnaround. Four protocols run at the same time in 93 of 128 words.
+* RTL passes all tests in simulation, in lock-step with the golden model; 37 of 38 planted
   bugs caught, the last one has no observable effect.
-* **GDS done**: the Tiny Tapeout flow passes on 8x4 tiles at 33 MHz worst case (62.5 MHz met
-  at the typical corner in an earlier run), DRC and LVS clean, gate-level test green.
+* An independent review (December 8) found eleven problems; all were reproduced, fixed and
+  given a test, and one more bug turned up on the way (`docs/verification.md`).
+* **GDS: not signed off for the current revision.** Run 3 passed everything at 33 MHz; run 4
+  (reset synchroniser added) failed hold at the fast corner. Run 5 (review fixes, larger hold
+  margin) must pass layout, precheck and gate level.
 * A MicroPython driver for the demo board (`host/lyrebird.py`), checked against the RTL in
   simulation.
 
@@ -92,6 +95,16 @@ the repository is private. Still open, in order of value:
 
 Every RTL change must keep `make`, `test/mutate.py` and `formal/run.sh` green, and the golden
 model changes in the same commit as the RTL.
+
+Added after the review, in order of value (no layout run needed):
+
+5. After the freeze, a diagnostic firmware nobody planned for: a pulse-width decoder that
+   uses `trd` to measure each pulse and classifies it as valid, marginal or bad. It shows the
+   main criterion directly and is useful to anyone debugging a bus.
+6. Ask someone outside the project to write a protocol from `docs/isa.md` and the register
+   map alone, and publish their program, trace and the questions they had to ask.
+7. One measured waveform on the README's first screen (for example an I2C START with the
+   measured intervals marked).
 
 ### Week 3 (Dec 17 - 23): stretch goals, then freeze
 

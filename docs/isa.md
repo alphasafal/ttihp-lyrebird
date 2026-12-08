@@ -10,9 +10,13 @@ Every instruction is one 16-bit word and takes exactly one engine clock.
 ```
 
 **Bit 15 is the `@` bit.** An instruction with `@` set waits until the engine's bit timer `T`
-is zero, executes on that clock, and reloads `T` with `PERIOD`. Two consecutive `@`
-instructions therefore run exactly `PERIOD + 1` clocks apart, however much ordinary code runs
-in between (as long as it fits; see "Deadlines" in `architecture.md`).
+is zero, executes on that clock, and reloads `T` with `PERIOD` (except `@ thalf` and `@ tld`,
+whose own timer load wins: `PERIOD / 2` and `r`). Two consecutive `@` instructions therefore
+run exactly `PERIOD + 1` clocks apart, however much ordinary code runs in between, as long as
+the second one is reached, and is ready, by the time `T` reaches zero. A pinned `wait` is
+ready only when its event fires, and a pinned blocking `pull`/`push` only when its FIFO allows
+it; otherwise the instruction runs as soon as it is ready, late (see "Deadlines" in
+`architecture.md`). `T` stops at zero; it does not reload by itself.
 
 Each engine has four 16-bit registers `r0`-`r3`, a 1-bit flag `C`, four input slots
 `in0`-`in3`, four output slots `0`-`3` (each with a value and a direction bit), a program
@@ -89,12 +93,24 @@ FIFO empty / full.
 An event is `src.type` with type `lo`, `hi`, `fall` or `rise`, for example `in0.fall` or
 `tick.hi`. Encoding: `{src[2:0], type[1:0]}`. Edges are seen only while the engine is waiting
 (the comparison is between this clock and the previous one). If both events fire on the same
-clock, A wins and `C = 0`.
+clock, A wins and `C = 0`. Every `wait` writes `C`, including the one-event form (which
+leaves `C = 0`), so test a flag *before* waiting if the branch needs it.
 
 ```
         wait  in0.fall             ; one event
         wait  in1.rise, tick.hi    ; edge, or timeout when the timer expires (C = 1 on timeout)
 ```
+
+### Outputs and open drain
+
+Each output slot has a value and a direction bit. How they reach a pad depends on the pin map
+(`docs/architecture.md`):
+
+* **push-pull** (`OD` bit 0): the pad drives the value when the direction bit is 1 and is
+  high-impedance when it is 0. `drv k` / `rel k` switch between the two.
+* **open drain** (`OD` bit 1): the pad pulls low when the value is 0 and is released
+  (high-impedance) when it is 1. The direction bit is ignored, so use `set k` to release
+  and `clr k` to pull low; `rel k` does not release an open-drain slot whose value is 0.
 
 ### Shifts (`sho`, `shi`)
 

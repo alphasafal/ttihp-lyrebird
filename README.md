@@ -15,6 +15,12 @@ compute without moving an edge. Receivers re-phase the same clock from an input 
 instruction. Whether a program can keep up is checked three ways that agree: by the assembler
 (static bound), by a LATE flag in the chip, and by a proof that holds for every program.
 
+Precisely: a pinned instruction never runs early, and one that has been reached and is ready
+when its tick comes runs exactly one bit period after the previous one. The assembler checks
+"reached", for every path through the program. "Ready" is up to the outside world only for a
+pinned `wait` or blocking FIFO access; the assembler lists those, and the LATE flag reports a
+miss either way.
+
 ```
         drv   0
 loop:   pull  r0              ; wait for a byte from the host
@@ -29,41 +35,48 @@ bit:  @ sho   r0, lsb, 0      ; one data bit per tick
 That is a complete UART transmitter. On the golden model it is bit-exact from 200,000 clocks
 per bit down to 2; on the RTL it is tested at 115200 baud and at clk/16.
 
-## Status (December 4, 2026)
+## Status (December 8, 2026)
 
-**The chip passes the Tiny Tapeout layout flow**: placed and routed on 8x4 tiles, timing met
-at every corner for 33 MHz, DRC and LVS clean, Tiny Tapeout precheck passed, gate-level test
-passing on the real netlist.
-Getting there took three layout runs; see `docs/verification.md`, "Layout runs".
-**Not yet on hardware.** See `docs/PLAN.md` for what is left.
+| Revision | Layout (Tiny Tapeout GDS action) | Precheck | Gate-level test |
+|---|---|---|---|
+| run 3 (December 4) | **passed**: 8x4 tiles, setup and hold met at every corner for 33 MHz, DRC and LVS clean | passed | passed |
+| run 4 (December 7, + reset synchroniser) | **failed hold** at the fast corner (29 paths) and typical (1); setup, DRC, LVS clean | not run | not run |
+| current (review fixes, hold margin 0.3 ns) | run 5 pending | pending | pending |
+
+Only a revision with all three green counts as signed off; run 4's cause and the change for
+run 5 are in `docs/verification.md`, "Layout runs". An independent review found eleven
+problems, all reproduced and fixed with a test each; writing those tests found one more
+("Independent review" in the same file). **Not yet on hardware.** See `docs/PLAN.md`.
 
 | | |
 |---|---|
 | Engines | 4, running concurrently, 128 shared program words |
-| Protocols so far | 10 protocols in 14 programs, all firmware for the same chip; see the table below |
-| Four at once | UART TX + UART RX + SPI + I2C in 85 of 128 words; WS2812 + 1-Wire + SPI target + PS/2 in 81 |
-| Tests | 12 RTL tests and 16 model tests pass; RTL and golden model compared on every clock (about 720,000 per run); 171/171 coverage bins; 35 of 36 planted bugs caught and the other one has no observable effect; timing guarantee proved for all programs |
-| Size | 17,258 cells, 3,272 flip-flops, 0.41 mm2 of cells (Yosys estimate) = 33% of the 8x4 tile; 42% utilisation after layout (first run) |
+| Protocols so far | 7 wire protocols (UART, SPI, I2C, 1-Wire, WS2812, PS/2, Manchester), with SPI and I2C in both roles: 12 programs, all firmware for the same chip, plus a CRC-16 and a pin-turnaround example; see the table below |
+| Four at once | four engines on four different programs: UART TX + UART RX + SPI controller + I2C controller in 93 of 128 words; WS2812 + 1-Wire + SPI target + PS/2 in 85 |
+| Tests | 13 RTL tests and 19 model tests pass; RTL and golden model compared on every clock (about 760,000 per run); 171/171 coverage bins; 37 of 38 planted bugs caught and the other one has no observable effect; timing guarantee proved for all programs; I2C wire timing checked against the specification |
+| Size | 17,258 cells, 3,272 flip-flops, 0.41 mm2 of cells (Yosys estimate) = 33% of the 8x4 tile; 47.7% utilisation after layout and hold repair (run 3) |
 | Speed | 33 MHz signed off at the slow corner (1.08 V, 125 C); the first layout run met 62.5 MHz at the typical corner (1.2 V, 25 C) |
 
 ## Protocols
 
 Every one of these is a program for the same four engines; none needed a hardware change.
-Each is tested against an independent model of the device on the other end of the wire.
+Each is tested against an independent model of the device on the other end of the wire, in
+simulation (golden model and RTL); none has been tried with a real device yet. Rates are for a
+33 MHz chip clock.
 
 | Program | Role | Words | Tested |
 |---|---|---|---|
 | `fw/uart_tx.s` | UART transmitter, 8N1 | 8 | every bit exact to the clock, from 200,000 clocks per bit (165 baud at 33 MHz) to 2 (clk/2) |
-| `fw/uart_rx.s` | UART receiver, 8N1 | 9 | start-bit re-phasing, framing errors dropped |
+| `fw/uart_rx.s` | UART receiver, 8N1 | 10 | start-bit re-phasing, framing errors dropped; back-to-back frames from 8 clocks per bit (4.1 Mbaud), with one idle bit between frames from 4 |
 | `fw/spi_cpha0.s`, `fw/spi_cpha1.s` | SPI controller, modes 0-3 | 13, 12 | SCK up to clk/4 (writes), clk/6 (reads) |
-| `fw/spi_target.s` | SPI target (peripheral), mode 0 | 16 | SCK half period down to 8 clocks |
-| `fw/i2c_ctrl.s` | I2C controller | 55 | 100 and 400 kHz, repeated start, NAK, clock stretching |
-| `fw/i2c_target.s` | I2C target (peripheral), 7-bit address | 48 | ignores other addresses; repeated start; to 400 kHz at 33 MHz |
+| `fw/spi_target.s` | SPI target (peripheral), mode 0 | 20 | SCK half period down to 8 clocks (2 MHz); MISO changes only while SCK is low |
+| `fw/i2c_ctrl.s` | I2C controller | 62 | Standard mode (98 kHz) and Fast mode (363 kHz) with every START, STOP, SCL low and SCL high interval measured against the specification minimums, also with clock stretching; repeated start, NAK |
+| `fw/i2c_target.s` | I2C target (peripheral), 7-bit address | 49 | ignores other addresses; repeated start; NAKs a byte when its FIFO is full; to 400 kHz |
 | `fw/onewire.s` | 1-Wire controller | 34 | reset/presence, write and read slots, empty bus |
-| `fw/ws2812.s` | WS2812 / NeoPixel LED driver | 8 | pulse widths decoded, every bit exactly 3 ticks |
+| `fw/ws2812.s` | WS2812 / NeoPixel LED driver | 8 | pulse widths decoded, every bit exactly 3 ticks; PERIOD 13 (0.42 / 0.85 us high) fits the original WS2812B; newer parts such as the WS2812B-V5 want a 0 pulse under 0.38 us and a reset pause over 280 us, e.g. PERIOD 10 (0.33 / 0.67 us); check the part's datasheet |
 | `fw/ps2_rx.s` | PS/2 keyboard/mouse receiver | 23 | parity and framing errors dropped |
 | `fw/manchester_tx.s` | Manchester (IEEE 802.3) transmitter | 10 | every edge on the half-bit grid |
-| `fw/manchester_rx.s` | Manchester receiver with clock recovery in firmware | 34 | transmitter clock 10% fast to 30% slow |
+| `fw/manchester_rx.s` | Manchester receiver with clock recovery in firmware | 34 | transmitter bit period 10% shorter to 30% longer than nominal |
 | `fw/crc16.s` | CRC-16/USB with the `lfsr` instruction | 17 | check value 0xB4C8 |
 | `fw/turnaround.s` | bidirectional pin drive / release | 17 | read-back after each change |
 

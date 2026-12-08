@@ -16,7 +16,7 @@ from lyre.isa import *
 from lyre.isa import OPS, MISC, ALU, SRC, EVT, SACT
 from lyre.asm import assemble, link, min_period
 from lyre.sim import Chip
-from lyre.models import Pads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv
+from lyre.models import Pads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming
 
 from pathlib import Path
 FW = lambda n: (Path(__file__).resolve().parent.parent / "fw" / (n + ".s")).read_text()
@@ -78,7 +78,7 @@ class Env:
                 if int(c.h_pop.value):
                     pop = int(c.h_addr.value)
                 before = [(u.out, u.oe) for u in s.iss.u]
-                s.iss.step(s.pads.ui, s.pads.uio_in(), wr, pop, miso=uo >> 3 & 1)
+                s.iss.step(s.pads.ui, s.pads.uio_in(), wr, pop, miso=uo >> 3 & 1, progrd=int(c.h_progrd.value))
                 if s.cov is not None:
                     for u, w, pre in zip(s.iss.u, s.iss.executed, before):
                         s.cov.update(bins(w, u, pre) if w is not None else [])
@@ -116,13 +116,16 @@ class Env:
         raise AssertionError("timeout waiting for condition")
 
     # --------------------------------------------------- SPI host port
-    async def xfer(s, tx):
+    async def xfer(s, tx, bits=None):
+        """One SPI frame. bits: deselect after this many bits (an aborted transfer)."""
         p, rx = s.pads, []
         p.put(CS, 0)
         await s.wait(s.half)
-        for byte in tx:
+        for k, byte in enumerate(tx):
             v = 0
             for i in range(7, -1, -1):
+                if bits is not None and 8 * k + 7 - i >= bits:
+                    break
                 p.put(MOSI, byte >> i & 1); p.put(SCK, 0)
                 await s.wait(s.half)
                 v = v << 1 | (int(s.dut.uo_out.value) >> 3 & 1)
@@ -203,6 +206,28 @@ async def test_host_port(dut):
 
 
 @cocotb.test()
+async def test_host_port_corner_cases(dut):
+    """A single step that falls inside a program read-back runs the right instruction, and a
+    FIFO read the host abandons before the last bit loses nothing."""
+    env = await Env(dut).start()
+    await env.load(assemble("ldi r0, 0x11\n" + "ldi r0, 0xEE\n" * 7)[0])
+    await env.wr(R_PRESC, 255)
+    for d in range(0, 256, 32):                              # move the prescaler tick across the read
+        await env.wr(R_CTRL, 2); await env.wr(R_CTRL, 0)     # reset, stopped, PC = 0
+        await env.wait(d)
+        await env.wr(R_CTRL, 4)                              # one step, on the next prescaler tick
+        await env.rd(1, 6, space=SP_PROG)
+        assert (await env.rd(R_CTRL))[0] >> 8 == 1           # the step happened ...
+        assert env.iss.u[0].r[0] == 0x11                     # ... and ran address 0 (lock-step checks the RTL)
+    await env.load(assemble("ldi r0, 0x5A\npush r0\nldi r0, 0xA5\npush r0\nhalt")[0])
+    await env.setup(0, 0, 0)
+    await env.wait(20)
+    for bits in (17, 20, 31):                                # command + address + part of the word
+        await env.xfer([SP_REG, R_FIFO, 0, 0], bits=bits)
+    assert [await env.pop(0) for _ in range(3)] == [0x5A, 0xA5, None]
+
+
+@cocotb.test()
 async def test_uart(dut):
     """UART TX and RX at 115200 baud (33 MHz clock) and at clk/16, cycle-exact bit timing."""
     env = await Env(dut).start()
@@ -224,6 +249,10 @@ async def test_uart(dut):
         await env.until(lambda: drv.idle)
         await env.wait(2 * div)
         assert await env.pop(1) is None
+        drv.send(0x00, 0xFF, 0x55, 0xAA)                                 # back to back, no idle bits
+        await env.until(lambda: drv.idle)
+        await env.wait(2 * div)
+        assert await env.recv(1, 4) == [0x00, 0xFF, 0x55, 0xAA]
         assert not (await env.rd(R_CTRL))[0] & 0x10, "TX engine missed a deadline"
         dut._log.info(f"uart div={div}: {env.checked} clocks compared with the golden model")
 
@@ -251,11 +280,13 @@ START, NODATA, READ, NAK, STOP = 1, 2, 4, 8, 16
 
 @cocotb.test()
 async def test_i2c(dut):
-    """I2C controller: write, repeated start, read, NAK, clock stretching, absent device."""
+    """I2C controller: write, repeated start, read, NAK, clock stretching, absent device, with
+    every interval on the wires checked against the Fast-mode minimums (33 MHz clock)."""
     tgt = I2cTarget(("uio", 6), ("uio", 7), 0x50, stretch=97)
-    env = await Env(dut).start(tgt)
+    tm = I2cTiming(("uio", 6), ("uio", 7), 33e6, "fm")
+    env = await Env(dut).start(tgt, tm)
     await env.load(assemble(FW("i2c_ctrl"))[0])
-    await env.setup(3, 0, 20, ins=(UIO(7), UIO(6), 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})  # 393 kHz at 33 MHz
+    await env.setup(3, 0, 21, ins=(UIO(7), UIO(6), 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})  # 363 kHz at 33 MHz
 
     async def i2c(cmd, data=None):
         await env.push(3, cmd, *([] if data is None else [data]))
@@ -273,6 +304,7 @@ async def test_i2c(dut):
     assert await i2c(START | STOP, 0x42 << 1) == 1          # nobody at this address
     await env.wait(400)
     assert tgt.mem == {0x10: 0xDE, 0x11: 0xAD} and tgt.starts == 4 and tgt.stops == 3
+    assert all(tm.seen.values()) and not tm.bad, tm.bad[:3]
 
 
 @cocotb.test()
@@ -289,7 +321,7 @@ async def test_all_protocols_at_once(dut):
     await env.setup(0, entry["tx"], div - 1, oinit=1, pins={4: 0})
     await env.setup(1, entry["rx"], div - 1, ins=(UI(3), 0, 0, 0))
     await env.setup(2, entry["spi"], 5, ins=(UIO(2), 0, 0, 0), oinit=4, pins={8: 2, 9: 0, 11: 1})
-    await env.setup(3, entry["i2c"], 20, ins=(UIO(7), UIO(6), 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})
+    await env.setup(3, entry["i2c"], 21, ins=(UIO(7), UIO(6), 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})
     drv.send(0x31, 0x32, 0x33)                               # arrives while everything else runs
     await env.push(0, 0x4C, 0x59)
     await env.push(2, 3, 0x9F, 0x00, 0x00)
@@ -336,6 +368,7 @@ async def test_four_more_protocols(dut):
     assert await env.recv(3, 3) == [0x1C, 0xF0, 0x1C]
     await env.until(lambda: spi.idle and leds.frames)
     assert await env.recv(2, 3) == [0x10, 0x20, 0x30] and spi.got == [0xA1, 0xB2, 0xC3]
+    assert spi.unstable == 0                                 # MISO only moves while SCK is low
     assert leds.frames == [bytes([0x00, 0xFF, 0x5A])] and set(leds.periods) == {3 * tick}
     for e in range(4):
         assert not (await env.rd(e << 4 | R_CTRL))[0] & 0x10, f"engine {e} missed a deadline"
@@ -355,6 +388,15 @@ async def test_i2c_target(dut):
     await env.until(lambda: ctl.idle)
     assert ctl.acks == [False, True, True, True, True] and ctl.got == [0x11, 0x22]
     assert await env.recv(1, 2) == [0xDE, 0xAD]
+    ctl.start(); ctl.write(0x42 << 1)                               # host not reading: 4 fit,
+    for x in (1, 2, 3, 4, 5):                                       # the fifth must be NACKed
+        ctl.write(x)
+    ctl.stop()
+    await env.until(lambda: ctl.idle)
+    assert ctl.acks[5:] == [True] * 5 + [False] and await env.recv(1, 4) == [1, 2, 3, 4]
+    ctl.start(); ctl.write(0x42 << 1); ctl.write(0x99); ctl.stop()  # and the bus still works
+    await env.until(lambda: ctl.idle)
+    assert ctl.acks[11:] == [True, True] and await env.recv(1, 1) == [0x99]
 
 
 @cocotb.test()

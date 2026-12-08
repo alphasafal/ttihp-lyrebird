@@ -12,6 +12,7 @@ module lyre_unit #(
     // host register bus, already decoded for this unit
     input  wire          wr,
     input  wire          pop,      // a read of a valid word was committed
+    input  wire          hold,     // freeze the engine (engine 0 during program read-back)
     input  wire [3:0]    ra,
     input  wire [15:0]   wd,
     output reg  [15:0]   rd,
@@ -67,7 +68,7 @@ module lyre_unit #(
                 .din(rx_data), .dout(rx_head), .ne(rx_ne), .nf(rx_nf), .level(rx_n));
 
   lyre_engine #(.AW(AW)) eng (
-      .clk(clk), .rst_n(rst_n), .erst(erst), .run(run), .step(w_ctrl & wd[2]),
+      .clk(clk), .rst_n(rst_n), .erst(erst), .run(run), .step(w_ctrl & wd[2]), .hold(hold),
       .clr_late(w_ctrl & wd[3]), .entry(entry), .presc(presc), .oinit(oinit),
       .p_we(wr & (ra == 4'd2)), .p_wd(wd), .ir(ir), .in(in),
       .tx_data(tx_data), .tx_ne(tx_ne), .tx_pop(tx_pop),

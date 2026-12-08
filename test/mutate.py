@@ -46,10 +46,12 @@ MUTANTS = [
     (T, "ui_s <= ui_s1;", "ui_s <= ui_in;", "one synchroniser stage missing"),
     (T, "wire rst_ni = rst_s[1];", "wire rst_ni = rst_n;", "reset synchroniser bypassed"),
     (T, "wire       vo = out_all[io] ^ mo[6];", "wire       vo = out_all[io];", "pin invert ignored on uo"),
-    (T, "(g == 0 && h_progrd && !run)", "(g == 0 && h_progrd)", "read-back steals the port from a running engine"),
-    (H, "assign pop    = commit & sout[15] & space;", "assign pop    = commit & space;", "pop of an empty fifo"),
+    (T, "lend = (g == 0) & h_progrd & ~run;", "lend = (g == 0) & h_progrd;", "read-back steals the port from a running engine"),
+    (E, "& ~erst & ~hold;", "& ~erst;", "a single step runs the word the host borrowed"),
+    (E, "(step_pend & ~(ce & ~hold))", "(step_pend & ~ce)", "a step that meets a read-back is lost"),
+    (H, "assign pop    = commit & vld & space;", "assign pop    = commit & space;", "pop of an empty fifo"),
     (H, "if (~space) addr <= addr + 8'd1;", "addr <= addr + 8'd1;", "register address auto-increments"),
-    (H, "wire commit = rise & data & ~wmode & (bc == 4'd0);", "wire commit = rise & data & ~wmode & last16;", "fifo pop one word late"),
+    (H, "wire commit = rise & data & ~wmode & last16;", "wire commit = rise & data & ~wmode & (bc == 4'd0);", "fifo popped before the word is read"),
 ]
 
 def run(src, env=None):

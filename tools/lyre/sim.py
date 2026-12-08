@@ -23,7 +23,7 @@ class Unit:
                     stale=s.stale, chain=s.chain, prev=s.prev, cnt=s.cnt, step=s.step_pend,
                     txn=len(s.tx), rxn=len(s.rx))
 
-    def step(s, mem, insrc, wr, pop, flag):
+    def step(s, mem, insrc, wr, pop, flag, hold=False):
         """wr: (reg, data) host write landing on this edge or None; pop: host pops RX fifo;
         flag: [clr, set, tgl] masks, accumulated across engines.
         Returns the instruction word executed on this edge, or None."""
@@ -43,7 +43,7 @@ class Unit:
         fok = rx_nf if fpush else tx_ne
         ready = (not sync or tz) and (op != 9 or evA or evB) and (op != 13 or fnb or fok)
         ce = s.cnt == 0
-        tick = ce and (s.run or s.step_pend) and not s.rst
+        tick = ce and (s.run or s.step_pend) and not s.rst and not hold
         ex = tick and ready
         w_ctrl = wr[1] if wr and wr[0] == R_CTRL else 0
         do_pop = do_push = halt = False
@@ -55,7 +55,7 @@ class Unit:
             s.tx, s.rx = [], []
         else:
             s.cnt = s.presc if ce else s.cnt - 1
-            s.step_pend = int(bool(w_ctrl & 4) or (s.step_pend and not ce))
+            s.step_pend = int(bool(w_ctrl & 4) or (s.step_pend and not (ce and not hold)))
             if w_ctrl & 8:
                 s.late = 0
             if tick:
@@ -197,15 +197,17 @@ class Chip:
         return s.ui_s | s.uio_s << 8 | (s.pads()[0] | miso << 3) << 16 | s.flags << 24
 
     # --------------------------------------------------------------- clock
-    def step(s, ui=0, uio=0xFF, wr=None, pop=None, miso=0):
+    def step(s, ui=0, uio=0xFF, wr=None, pop=None, miso=0, progrd=False):
         """One rising clock edge. ui/uio: pad values sampled by this edge.
         wr: (space, addr, data) host write landing on this edge; pop: REG address whose read
-        was committed on this edge (FIFO pop)."""
+        was committed on this edge (FIFO pop); progrd: the host is reading program memory, which
+        borrows engine 0's fetch port (engine 0 is frozen if it is stopped)."""
         insrc, flag = s._insrc(miso), [0, 0, 0]
         for e, u in enumerate(s.u):
             mine = lambda ad: ad is not None and ad >> 4 == e
             uwr = (wr[1] & 15, wr[2]) if wr and wr[0] == SP_REG and mine(wr[1]) else None
-            s.executed[e] = u.step(s.mem, insrc, uwr, mine(pop) and pop & 15 == R_FIFO, flag)
+            s.executed[e] = u.step(s.mem, insrc, uwr, mine(pop) and pop & 15 == R_FIFO, flag,
+                                   hold=e == 0 and progrd and not u.run)
         s.flags = (s.flags & ~flag[0] | flag[1]) ^ flag[2]
         if wr:
             sp, ad, d = wr

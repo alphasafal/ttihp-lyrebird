@@ -17,14 +17,14 @@ module lyre_host (
     input  wire        mosi,
     output wire        miso,
     output wire        wr,      // one clock: write wdata to {space, addr}
-    output wire        pop,     // one clock: a register read was committed and bit 15 was set
+    output wire        pop,     // one clock: a register read with bit 15 set was read to its last bit
     output reg         space,
     output wire        progrd,  // program-memory read in its data phase
     output reg  [7:0]  addr,
     output wire [15:0] wdata,
     input  wire [15:0] rdata
 );
-  reg        sck_d, wmode, ld;
+  reg        sck_d, wmode, ld, vld;
   reg [1:0]  ph;                // 0 command, 1 address, 2 data
   reg [3:0]  bc;
   reg [14:0] sin;
@@ -35,19 +35,20 @@ module lyre_host (
   wire last8  = bc[2:0] == 3'd7;
   wire last16 = bc == 4'd15;
   wire data   = ph == 2'd2;
-  // A read loads the next word speculatively on the falling edge before its first bit and
-  // commits (pops a FIFO) only when the host really clocks that first bit.
-  wire commit = rise & data & ~wmode & (bc == 4'd0);
+  // A read loads the next word speculatively on the falling edge before its first bit; vld
+  // remembers its bit 15. The FIFO is popped only when the host clocks the word's last bit, so
+  // a transfer abandoned part-way through a word loses nothing.
+  wire commit = rise & data & ~wmode & last16;
 
   assign wdata  = {sin[14:0], mosi};
   assign wr     = rise & data & wmode & last16;
-  assign pop    = commit & sout[15] & space;
+  assign pop    = commit & vld & space;
   assign progrd = ~csn & data & ~wmode & ~space;
   assign miso   = ~csn & sout[15];
 
   always @(posedge clk or negedge rst_n)
     if (!rst_n) begin
-      sck_d <= 1'b0; wmode <= 1'b0; ld <= 1'b0; ph <= 2'd0; bc <= 4'd0;
+      sck_d <= 1'b0; wmode <= 1'b0; ld <= 1'b0; vld <= 1'b0; ph <= 2'd0; bc <= 4'd0;
       sin <= 15'd0; sout <= 16'd0; space <= 1'b0; addr <= 8'd0;
     end else begin
       sck_d <= sck;
@@ -67,7 +68,7 @@ module lyre_host (
           endcase
         end
         if (fall) begin
-          if (ld) begin sout <= rdata; ld <= 1'b0; end
+          if (ld) begin sout <= rdata; vld <= rdata[15]; ld <= 1'b0; end
           else sout <= {sout[14:0], 1'b0};
         end
       end

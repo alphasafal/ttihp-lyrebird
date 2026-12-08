@@ -15,6 +15,7 @@ module lyre_engine #(
     input  wire          erst,      // engine reset (level, synchronous)
     input  wire          run,
     input  wire          step,      // execute one engine clock while halted
+    input  wire          hold,      // freeze: the fetch port is lent to the host
     input  wire          clr_late,
     input  wire [AW-1:0] entry,
     input  wire [7:0]    presc,     // engine clock = clk / (presc + 1)
@@ -76,7 +77,7 @@ module lyre_engine #(
   wire f_ok    = f_push ? rx_nf : tx_ne;
   wire ready   = (~sync | tz) & (~is_wait | ev_a | ev_b) & (~is_fifo | ir[0] | f_ok);
   wire ce      = cnt == 8'd0;
-  wire tick    = ce & (run | step_pend) & ~erst;
+  wire tick    = ce & (run | step_pend) & ~erst & ~hold;
   wire exec    = tick & ready;
 
   // --------------------------------------------------------------- execute
@@ -188,7 +189,7 @@ module lyre_engine #(
         prev <= src; stale <= 1'b0; chain <= 1'b0; late <= 1'b0; cnt <= 8'd0; step_pend <= 1'b0;
       end else begin
         cnt       <= ce ? presc : cnt - 8'd1;
-        step_pend <= step | (step_pend & ~ce);
+        step_pend <= step | (step_pend & ~(ce & ~hold));
         if (clr_late) late <= 1'b0;
         if (tick) begin
           prev  <= src;

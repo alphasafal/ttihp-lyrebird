@@ -60,7 +60,7 @@ problems, all reproduced and fixed with a test each; writing those tests found o
 | Protocols so far | 7 wire protocols (UART, SPI, I2C, 1-Wire, WS2812, PS/2, Manchester), with SPI and I2C in both roles: 12 programs, all firmware for the same chip, plus a CRC-16 and a pin-turnaround example; see the table below |
 | Four at once | four engines on four different programs: UART TX + UART RX + SPI controller + I2C controller in 93 of 128 words; WS2812 + 1-Wire + SPI target + PS/2 in 85 |
 | Tests | 13 RTL tests and 19 model tests pass; RTL and golden model compared on every clock (about 760,000 per run); 171/171 coverage bins; 37 of 38 planted bugs caught and the other one has no observable effect; timing guarantee proved for all programs; I2C wire timing checked against the specification |
-| Size | 17,258 cells, 3,272 flip-flops, 0.41 mm2 of cells (Yosys estimate) = 33% of the 8x4 tile; 47.7% utilisation after layout and hold repair (run 3) |
+| Size | 16,600 cells, 3,273 flip-flops, 0.40 mm2 of cells (Yosys estimate) = 33% of the 8x4 tile; 47.7% utilisation after layout and hold repair (run 3) |
 | Speed | 33 MHz signed off at the slow corner (1.08 V, 125 C); the first layout run met 62.5 MHz at the typical corner (1.2 V, 25 C) |
 
 ## Protocols

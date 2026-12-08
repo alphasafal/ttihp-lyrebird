@@ -266,6 +266,7 @@ class SpiCtrl:
     def __init__(s, cs, sck, mosi, miso, half):
         s.cs, s.sck, s.mosi, s.miso, s.half = cs, sck, mosi, miso, half
         s.plan, s.got, s.sh, s.n = [], [], 0, 0
+        s.unstable, s.last_sck, s.held = 0, 0, 1
 
     def send(s, data):
         h = s.half
@@ -279,10 +280,15 @@ class SpiCtrl:
 
     def step(s, p):
         cs, sck, mosi, sample = s.plan.pop(0) if s.plan else (1, 0, 0, 0)
+        miso = p.get(s.miso)
         if sample:                                      # rising edge: read MISO first
-            s.sh, s.n = (s.sh << 1 | p.get(s.miso)) & 255, s.n + 1
+            s.sh, s.n = (s.sh << 1 | miso) & 255, s.n + 1
+            s.held = miso
             if s.n == 8:
                 s.got.append(s.sh); s.n = 0
+        elif s.last_sck and not cs and miso != s.held:  # MISO moved while SCK was high
+            s.unstable += 1
+        s.last_sck = sck and not cs
         p.put(s.cs, cs); p.put(s.sck, sck); p.put(s.mosi, mosi)
 
     @property
@@ -418,6 +424,53 @@ class ManchesterDrv:
     @property
     def idle(s):
         return not s.plan
+
+
+class I2cTiming:
+    """Measures I2C bus timing on the wires and records every interval shorter than the
+    specification. `clk_hz` converts clocks to seconds; `mode` is "sm" (100 kHz) or "fm"
+    (400 kHz). Minimum times from the I2C-bus specification (NXP UM10204, table 10)."""
+    SPEC = {"sm": dict(hd_sta=4.0e-6, su_sta=4.7e-6, su_sto=4.0e-6, low=4.7e-6, high=4.0e-6, buf=4.7e-6),
+            "fm": dict(hd_sta=0.6e-6, su_sta=0.6e-6, su_sto=0.6e-6, low=1.3e-6, high=0.6e-6, buf=1.3e-6)}
+
+    def __init__(s, scl, sda, clk_hz, mode):
+        s.scl, s.sda, s.dt, s.spec = scl, sda, 1 / clk_hz, s.SPEC[mode]
+        s.t = 0
+        s.pscl = s.psda = 1
+        s.scl_rise = s.scl_fall = s.start = s.stop = None
+        s.started = False
+        s.seen, s.bad = {k: [] for k in s.spec}, []
+
+    def _check(s, name, clocks):
+        sec = clocks * s.dt
+        s.seen[name].append(sec)
+        if sec < s.spec[name] * (1 - 1e-9):
+            s.bad.append((name, round(sec * 1e6, 3), s.spec[name] * 1e6, s.t))
+
+    def step(s, p):
+        scl, sda = p.get(s.scl), p.get(s.sda)
+        if scl and not s.pscl:
+            s.scl_rise = s.t
+            if s.scl_fall is not None and s.started:
+                s._check("low", s.t - s.scl_fall)
+        if not scl and s.pscl:
+            if s.scl_rise is not None and s.started:
+                s._check("high", s.t - s.scl_rise)
+            if s.start is not None:
+                s._check("hd_sta", s.t - s.start); s.start = None
+            s.scl_fall = s.t
+        if scl and s.pscl and sda != s.psda:
+            if not sda:                                  # START or repeated START
+                if s.started and s.scl_rise is not None:
+                    s._check("su_sta", s.t - s.scl_rise)
+                elif s.stop is not None:
+                    s._check("buf", s.t - s.stop)
+                s.start, s.started = s.t, True
+            else:                                        # STOP
+                if s.scl_rise is not None:
+                    s._check("su_sto", s.t - s.scl_rise)
+                s.stop, s.started = s.t, False
+        s.pscl, s.psda, s.t = scl, sda, s.t + 1
 
 
 class Bench:

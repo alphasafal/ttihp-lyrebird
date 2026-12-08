@@ -2,6 +2,7 @@
 ;   in0 = SDA, in1 = SCL; out0 = SDA, open drain: OD = 0b0001, OINIT = 0b0001
 ;   host: push the address shifted left by one first (0x42 -> 0x84). Then pop the bytes a
 ;         controller writes, and push the bytes it should read (0xFF when there are none).
+;         A byte that finds the FIFO to the host full is not acknowledged.
 ;   33 MHz: tested to 400 kHz (each SCL edge needs a few clocks of reaction)
         pull  r3              ; own address << 1
 idle:   set   0               ; release SDA
@@ -33,6 +34,7 @@ more:   djnz  r1, rbit
         ldi   r2, 1           ; controller writes: receive data bytes
         jmp   rbyte
 data:   push  r0, nb          ; a byte written by the controller
+        jnc   idle            ; host FIFO full: not acknowledged, ignore the rest of the transfer
         clr   0               ; acknowledge
         wait  in1.hi
         wait  in1.lo
@@ -48,6 +50,6 @@ wbit:   sho   r0, msb, 0      ; SDA = bit while SCL is low
         set   0               ; release SDA for the controller's acknowledge
         wait  in1.hi
         tst   0               ; C = 1: not acknowledged, the controller is done
+        jc    idle            ; (branch before the wait: a wait rewrites C)
         wait  in1.lo
-        jnc   read
-        jmp   idle
+        jmp   read

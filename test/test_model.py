@@ -6,7 +6,7 @@ import os, random, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 from lyre.isa import *
 from lyre.asm import assemble, link, min_period
-from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv
+from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming
 
 from pathlib import Path
 FW = lambda n: (Path(__file__).resolve().parent.parent / "fw" / (n + ".s")).read_text()
@@ -52,6 +52,31 @@ def test_uart_rx():
         drv.send(0x42, bad_stop=True)                   # framing error: byte must be dropped
         b.until(lambda: drv.idle); b.tick(2 * div)
         assert b.pop(0) is None
+
+def uart_burst(div, gap):
+    drv = UartDrv(("ui", 3), div, gap=gap)
+    b = Bench(drv)
+    b.load(assemble(FW("uart_rx"))[0])
+    setup(b, 0, 0, div - 1, ins=(UI(3), 0, 0, 0))
+    b.tick(4 * div + random.randrange(div))             # any phase between line and engine
+    data = [0x00, 0xFF, 0x55, 0xAA] + [random.randrange(256) for _ in range(8)]
+    drv.send(*data)
+    got = []
+    for _ in range(len(data) * (11 * div + gap)):
+        b.tick()
+        if (v := b.pop(0)) is not None:
+            got.append(v)
+    return got, data
+
+def test_uart_rx_back_to_back():
+    """Frames that follow each other with no idle time, from 8 clocks per bit up. At 4 to 7
+    clocks per bit the receiver needs one idle bit between frames (docs/architecture.md)."""
+    for _ in range(8):
+        for div, gap in ((8, 0), (16, 0), (286, 0), (4, 4)):
+            got, data = uart_burst(div, gap)
+            assert got == data, (div, gap, got, data)
+    got, data = uart_burst(4, 0)                         # the documented limit is real
+    assert got != data
 
 def test_uart_loopback_through_pin_readback():
     b = Bench()
@@ -100,7 +125,7 @@ def i2c_bench(period=9, stretch=0):
 def i2c(b, cmd, data=None):
     b.push(0, cmd, *([] if data is None else [data]))
     if cmd & 2:
-        b.tick(400); return None
+        b.tick(4000); return None
     b.until(lambda: b.chip.u[0].rx)
     return b.pop(0)
 
@@ -122,6 +147,20 @@ def test_i2c_write_then_read():
         assert i2c(b, READ | NAK | STOP) == 0xAD
         b.tick(100)
         assert tgt.starts == 3 and tgt.stops == 2 and not b.chip.u[0].late
+
+def test_i2c_wire_timing():
+    """Every interval on the wires meets the I2C specification minimum at the two advertised
+    settings (33 MHz clock), with and without clock stretching; one PERIOD lower fails."""
+    for period, mode, stretch in ((82, "sm", 0), (82, "sm", 500), (21, "fm", 0), (21, "fm", 137), (20, "fm", 0)):
+        b, tgt = i2c_bench(period, stretch)
+        tm = I2cTiming(("uio", 6), ("uio", 7), 33e6, mode)
+        b.models.append(tm)
+        r = [i2c(b, START, 0xA0), i2c(b, 0, 0x10), i2c(b, START, 0xA1), i2c(b, READ | NAK | STOP)]
+        b.tick(4000)
+        r.append(i2c(b, START | STOP, 0x42 << 1))
+        b.tick(4000)
+        assert r[:3] == [0, 0, 0] and r[4] == 1 and all(tm.seen.values())
+        assert bool(tm.bad) == (period == 20), (period, mode, stretch, tm.bad[:3])
 
 def test_i2c_nack_on_wrong_address():
     b, tgt = i2c_bench()
@@ -226,9 +265,11 @@ def test_spi_target():
         data, reply = [random.randrange(256) for _ in range(3)], [random.randrange(256) for _ in range(3)]
         ctl, got, b = spi_target_run(half, data, reply)
         assert got == data and ctl.got == reply, (half, got, data, ctl.got, reply)
+        assert ctl.unstable == 0                           # MISO never moves while SCK is high
         assert not b.chip.pads()[2] >> 4 & 1               # MISO released after the frame
-    ctl, got, b = spi_target_run(6, [0x5A, 0x3C], [0xC3, 0x99])   # too fast: must fail, not pass by luck
-    assert (got, ctl.got) != ([0x5A, 0x3C], [0xC3, 0x99])
+    rnd = random.Random(6)                                 # too fast: must fail, not pass by luck
+    runs = [([rnd.randrange(256) for _ in range(3)], [rnd.randrange(256) for _ in range(3)]) for _ in range(10)]
+    assert not all((r := spi_target_run(6, d, list(q)))[1] == d and r[0].got == q and not r[0].unstable for d, q in runs)
 
 def test_ps2_receiver():
     dev = Ps2Dev(clk=("uio", 2), data=("uio", 3), half=40)
@@ -254,6 +295,7 @@ def i2c_target_run(half):
     ctl.start(); ctl.write(0x50 << 1); ctl.stop()          # someone else's address: ignored
     ctl.start(); ctl.write(0x42 << 1); ctl.write(0xDE); ctl.write(0xAD)
     ctl.start(); ctl.write(0x42 << 1 | 1); ctl.read(); ctl.read(nak=True); ctl.stop()
+    ctl.start(); ctl.write(0x42 << 1); ctl.write(0x77); ctl.stop()   # the NAK really ended the read
     b.until(lambda: ctl.idle, 400000)
     b.tick(20)
     got = []
@@ -265,8 +307,28 @@ def test_i2c_target():
     """The chip as an I2C peripheral at address 0x42, against an independent controller."""
     for half in (8, 40):                                   # 40 = 400 kHz at 33 MHz
         ctl, got = i2c_target_run(half)
-        assert ctl.acks == [False, True, True, True, True], (half, ctl.acks)
-        assert got == [0xDE, 0xAD] and ctl.got == [0x11, 0x22], (half, got, ctl.got)
+        assert ctl.acks == [False, True, True, True, True, True, True], (half, ctl.acks)
+        assert got == [0xDE, 0xAD, 0x77] and ctl.got == [0x11, 0x22], (half, got, ctl.got)
+
+def test_i2c_target_nacks_when_full():
+    """With the host not reading, the fifth data byte finds the FIFO full: it must be NACKed,
+    and the next transfer must work once the host has drained the FIFO."""
+    for half in (8, 40):
+        ctl = I2cCtrl(scl=("uio", 6), sda=("uio", 7), half=half)
+        b = Bench(ctl)
+        b.load(assemble(FW("i2c_target"))[0])
+        setup(b, 0, 0, 0, ins=(UIO(7), UIO(6), 0, 0), od=1, oinit=1, pins={15: 0})
+        b.push(0, 0x42 << 1)
+        ctl.start(); ctl.write(0x42 << 1)
+        for x in (1, 2, 3, 4, 5):
+            ctl.write(x)
+        ctl.stop()
+        b.until(lambda: ctl.idle, 400000)
+        assert ctl.acks == [True] * 5 + [False]
+        assert [b.pop(0) for _ in range(5)] == [1, 2, 3, 4, None]
+        ctl.start(); ctl.write(0x42 << 1); ctl.write(0x99); ctl.stop()
+        b.until(lambda: ctl.idle, 400000); b.tick(20)
+        assert ctl.acks[6:] == [True, True] and b.pop(0) == 0x99
 
 FRAME = [0x55, 0x55, 0xD5]
 

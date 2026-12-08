@@ -8,7 +8,7 @@
 import argparse, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lyre.asm import assemble, listing, min_period, AsmError
+from lyre.asm import assemble, listing, min_period, pinned_blocking, AsmError
 from lyre.isa import AW
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -27,10 +27,13 @@ for name in args.source:
     print(f"; {name}: entry {len(image)}, {len(words)} words")
     print(listing(words, base=len(image)))
     if bound is None:
-        print(f"; deadlines: UNBOUNDED path after the '@' at {at} (a loop with no '@', wait or blocking FIFO access)")
+        print(f"; deadlines: cannot bound the path after the '@' at {at} (a loop with no '@', wait or"
+              " blocking FIFO access; loop counts are not analysed, so measure it on the model)")
     else:
-        print(f"; deadlines: no '@' can be late if PERIOD >= {bound}"
+        print(f"; deadlines: every '@' is reached before its tick if PERIOD >= {bound}"
               f"  (fastest tick: clk/{bound + 1} = {args.clock / (bound + 1) / 1e6:.3g} MHz at {args.clock / 1e6:g} MHz)")
+    for a in pinned_blocking(words, base=len(image)):
+        print(f"; deadlines: the '@' at {a} also waits for the outside world: it is late if that is not ready at its tick")
     image += words
 print(f"; total {len(image)} of {1 << AW} words")
 if args.output:

@@ -207,11 +207,13 @@ def _breaks(w):
             or (op == OP["MISC"] and (w >> 8 & 7) in (2, 3)))
 
 def min_period(words, base=0):
-    """Smallest PERIOD value for which no '@' instruction can ever be late.
+    """A PERIOD at which every '@' instruction of a chain is reached before its tick.
 
     Between two consecutive '@' instructions there may be at most P free-running instructions.
-    Returns (P, addr_of_worst_@) ; P is None if a path between two '@' is unbounded (a loop
-    with no '@', wait or blocking FIFO access inside it)."""
+    This is a safe bound, not always the exact minimum. Returns (P, addr_of_worst_@); P is None
+    when the analysis cannot bound a path: a loop with no '@', wait or blocking FIFO access
+    (it does not count loop iterations, so a short djnz loop also gives None).
+    Being reached in time is all it promises: see pinned_blocking()."""
     n, memo = len(words), {}
     INF = float("inf")
     def cost(j, stack):
@@ -231,6 +233,12 @@ def min_period(words, base=0):
             c = max((cost(k, frozenset()) for k in _succ(base + i, w)), default=-1)
             if c > worst: worst, at = c, base + i
     return (None if worst == INF else worst), at
+
+def pinned_blocking(words, base=0):
+    """Addresses of '@' instructions that also wait for the outside world (wait, blocking
+    pull/push). They run late, and inside a chain raise LATE, if what they wait for is not
+    ready at their tick, whatever PERIOD is."""
+    return [base + i for i, w in enumerate(words) if w >> 15 and _breaks(w) and w >> 11 & 15 != OP["MISC"]]
 
 def listing(words, base=0):
     return "\n".join(f"{base + i:3d}  {w:04x}  {disasm(w)}" for i, w in enumerate(words))

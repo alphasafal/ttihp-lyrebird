@@ -1,10 +1,14 @@
 /*
  * Firmware-level proof: the engine RTL running fw/uart_tx.s sends ANY byte as a cycle-exact
- * 8N1 frame, whenever the host delivers the byte. PERIOD is fixed per run (-DF_PERIOD=n).
+ * 8N1 frame, whenever the host delivers the byte, and finishes it within a fixed time of the
+ * delivery. PERIOD is fixed per run (-DF_PERIOD=n).
  * Bounded model check (see formal/run.sh for the periods and depths).
  * SPDX-License-Identifier: Apache-2.0
  */
 `default_nettype none
+`ifndef F_SLACK
+`define F_SLACK 16'd3
+`endif
 
 module fv_uart_tx (
     input wire clk
@@ -30,7 +34,7 @@ module fv_uart_tx (
 
   /* verilator lint_off PINCONNECTEMPTY */
   lyre_engine #(.AW(7)) dut (
-      .clk(clk), .rst_n(rst_n), .erst(erst), .run(1'b1), .step(1'b0), .clr_late(1'b0),
+      .clk(clk), .rst_n(rst_n), .erst(erst), .run(1'b1), .step(1'b0), .hold(1'b0), .clr_late(1'b0),
       .entry(7'd0), .presc(8'd0), .oinit(4'b0001), .p_we(1'b1), .p_wd(f_period),
       .ir(rom(pc)), .in(4'd0), .tx_data(f_byte), .tx_ne(have), .tx_pop(tx_pop),
       .rx_nf(1'b1), .rx_push(), .rx_data(), .f_clr(), .f_set(), .f_tgl(), .halt(),
@@ -47,7 +51,7 @@ module fv_uart_tx (
 
   always @(posedge clk) begin
     f_ptx <= erst | tx;
-    if (given & ~have & ~f_done) f_since <= f_since + 16'd1;
+    if (given & ~f_done) f_since <= f_since + 16'd1;   // clocks since the host delivered the byte
     if (f_start) begin
       f_active <= 1'b1; f_bit <= 4'd0; f_cyc <= 16'd1;
     end else if (f_active) begin
@@ -62,7 +66,7 @@ module fv_uart_tx (
     if (f_active) assert (tx == frame[f_bit]);       // every bit, for every clock of the bit
     else assert (tx | f_start);                      // the line idles high
     if (f_start) assert (given & ~have);             // a frame starts only after the pull
-    assert (f_since <= 16'd10 * (f_period + 16'd1) + 16'd2);   // and it finishes on time
+    assert (f_since <= 16'd10 * (f_period + 16'd1) + `F_SLACK);  // consumed and sent on time
     assert (~late);                                  // no deadline is ever missed
     assert (oe[0] | pc == 7'd0);                     // the pin is driven from the first instruction on
     cover (f_done);

@@ -173,7 +173,15 @@ not safely killed until the coverage model has a bin that explains why.
 | 3 (Dec 4, 5 h 6 min) | design of run 1, `CLOCK_PERIOD` 30 ns | **Passed.** 47.7% utilisation after timing repair, 65% global-routing demand, 4.3 m of wire. No setup or hold violations at any corner; routing DRC, Magic DRC and LVS clean. The official gate-level test (`gl_test`, on the hardened netlist) passed. Tiny Tapeout precheck passed. Max-slew and max-capacitance warnings at all corners (warnings, not errors; worth cleaning up). |
 | 4 (Dec 7, 2 h 31 min) | run 3 plus a reset synchroniser (2 flip-flops), 30 ns | **Failed: hold.** 29 violations at the fast corner (1.32 V, -40 C) and 1 at typical, all register to register. Setup met at every corner; routing DRC, Magic DRC and LVS clean; precheck and gate-level test did not run. |
 | 5 (Dec 8, 42 min) | review fixes (below) and `PL_RESIZER_HOLD_SLACK_MARGIN` 0.1 -> 0.3 ns, 30 ns | **Failed: detailed routing.** The larger margin made the repair insert 7,529 hold buffers (3,318 in run 4): utilisation 53.5%, wire 5.4 m, Metal3 at 104% of its routing capacity (74% in run 4). |
-| 6 (Dec 8) | same design; margin 0.15 ns before routing, plus the hold repair after global routing (`RUN_POST_GRT_RESIZER_TIMING`, margin 0.05 ns) | Pending. |
+| 6 (Dec 8, 1 h 23 min) | same design; margin 0.15 ns before routing, plus the hold repair after global routing (`RUN_POST_GRT_RESIZER_TIMING`, margin 0.05 ns) | **Failed: detailed routing** (a net whose global route was left broken). Hold is solved: 3,548 buffers before routing and **no hold violation left after global routing**. But the wiring did not fit: 5.3 m of wire, Metal3 at 103% of capacity. |
+
+Runs 5 and 6 share a netlist and, up to the hold repair, a placement. That placement needs about
+25% more wire than runs 3 and 4 (5.3 m against 4.0-4.3 m) for the same cell area, and the
+placer's own congestion estimate was nearly three times run 4's (overflow 321 against 118).
+So the routing failures of runs 5 and 6 come mostly from placement, not from hold buffers: the
+small RTL changes of the review sent the placer to a worse solution. Horizontal wires can only
+use Metal3 here, and Metal3 is the layer that overflows. Next change: a lower placement target
+density (`PL_TARGET_DENSITY_PCT` 60 -> 50) to spread the cells, keeping run 6's hold settings.
 
 Why run 4 failed, from its log. Before repair, 3,148 of the 3,272 flip-flops had a hold
 violation at the fast corner (worst -0.137 ns): many paths are one flip-flop straight into

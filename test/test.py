@@ -218,7 +218,7 @@ async def test_host_port_corner_cases(dut):
         await env.wr(R_CTRL, 4)                              # one step, on the next prescaler tick
         await env.rd(1, 6, space=SP_PROG)
         assert (await env.rd(R_CTRL))[0] >> 8 == 1           # the step happened ...
-        assert env.iss.u[0].r[0] == 0x11                     # ... and ran address 0 (lock-step checks the RTL)
+        assert await env.rd(R_R0) == [0x11]                  # ... and ran address 0, not the word being read
     await env.load(assemble("ldi r0, 0x5A\npush r0\nldi r0, 0xA5\npush r0\nhalt")[0])
     await env.setup(0, 0, 0)
     await env.wait(20)

@@ -35,6 +35,12 @@ bit:  @ sho   r0, lsb, 0      ; one data bit per tick
 That is a complete UART transmitter. On the golden model it is bit-exact from 200,000 clocks
 per bit down to 2; on the RTL it is tested at 115200 baud and at clk/16.
 
+Timing is measured on the wires, not assumed. Here is the I2C controller in Fast mode, every
+interval checked against the I2C specification's minimum by the test suite
+(`tools/wave_i2c.py` draws it from the simulation):
+
+![I2C Fast-mode transfer with measured START hold, SCL low, SCL high and STOP setup](docs/img/i2c_fast_mode.svg)
+
 ## Status (December 8, 2026)
 
 | Revision | Layout (Tiny Tapeout GDS action) | Precheck | Gate-level test |

@@ -136,7 +136,7 @@ Python 3.13.
 | Functional coverage | 171 of 171 bins |
 | Mutation testing | 38 mutants, full campaign on the final code: 37 killed, 0 survived, 1 equivalent (a redundant guard in the FIFO: nothing in the design can pop an empty FIFO) |
 | Formal, all programs | 10 assertions in `lyre_engine`: bounded check to depth 12 and induction (k = 2) both pass |
-| Formal, UART TX firmware | PERIOD = 1 to depth 36 (5 min) and PERIOD = 2 to depth 46: pass for all 256 bytes and all arrival times in the window, frame finished within 10 x (PERIOD + 1) + 3 clocks of delivery; cover reached (a complete frame by step 27); the planted 0x42 bug is caught |
+| Formal, UART TX firmware | PERIOD = 1 to depth 36 (5 min) and PERIOD = 2 to depth 46 (14 min): pass for all 256 bytes and all arrival times in the window, frame finished within 10 x (PERIOD + 1) + 3 clocks of delivery; cover reached (a complete frame by step 27); the planted 0x42 bug fails the proof (2 min), and `formal/run.sh` exits 1 if the solver is broken |
 | Synthesis (Yosys, IHP sg13cmos5l) | 17,258 cells, 3,272 flip-flops, no latches, 0.406 mm2 of cells = 33% of the 1724 x 711 um tile; longest logic path 6.2 ns (typical) and 9.7 ns (slow corner) before wiring (ABC estimates). Layout results below |
 | Gate level | all pin-level tests pass on the Yosys netlist with the IHP cell models (the `gl_test` action runs them on the real hardened netlist) |
 

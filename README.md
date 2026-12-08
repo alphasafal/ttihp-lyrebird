@@ -47,10 +47,11 @@ interval checked against the I2C specification's minimum by the test suite
 |---|---|---|---|
 | run 3 (December 4) | **passed**: 8x4 tiles, setup and hold met at every corner for 33 MHz, DRC and LVS clean | passed | passed |
 | run 4 (December 7, + reset synchroniser) | **failed hold** at the fast corner (29 paths) and typical (1); setup, DRC, LVS clean | not run | not run |
-| current (review fixes, hold margin 0.3 ns) | run 5 pending | pending | pending |
+| run 5 (December 8, review fixes, hold margin 0.3 ns) | **failed routing**: the extra hold buffers did not fit | not run | not run |
+| current (hold margin 0.15 ns + repair after global routing) | run 6 pending | pending | pending |
 
-Only a revision with all three green counts as signed off; run 4's cause and the change for
-run 5 are in `docs/verification.md`, "Layout runs". An independent review found eleven
+Only a revision with all three green counts as signed off; what runs 4 and 5 showed and the
+change for run 6 are in `docs/verification.md`, "Layout runs". An independent review found eleven
 problems, all reproduced and fixed with a test each; writing those tests found one more
 ("Independent review" in the same file). **Not yet on hardware.** See `docs/PLAN.md`.
 

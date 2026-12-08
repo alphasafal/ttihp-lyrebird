@@ -33,8 +33,9 @@ Done and tested (see `docs/verification.md` for the evidence):
 * An independent review (December 8) found eleven problems; all were reproduced, fixed and
   given a test, and one more bug turned up on the way (`docs/verification.md`).
 * **GDS: not signed off for the current revision.** Run 3 passed everything at 33 MHz; run 4
-  (reset synchroniser added) failed hold at the fast corner. Run 5 (review fixes, larger hold
-  margin) must pass layout, precheck and gate level.
+  (reset synchroniser added) failed hold at the fast corner; run 5 (hold margin 0.3 ns) did
+  not route. Run 6 (margin 0.15 ns plus hold repair after global routing) must pass layout,
+  precheck and gate level.
 * A MicroPython driver for the demo board (`host/lyrebird.py`), checked against the RTL in
   simulation.
 
@@ -103,8 +104,16 @@ Added after the review, in order of value (no layout run needed):
    main criterion directly and is useful to anyone debugging a bus.
 6. Ask someone outside the project to write a protocol from `docs/isa.md` and the register
    map alone, and publish their program, trace and the questions they had to ask.
-7. One measured waveform on the README's first screen (for example an I2C START with the
-   measured intervals marked).
+7. ~~One measured waveform on the README's first screen.~~ Done: `docs/img/i2c_fast_mode.svg`.
+8. **The engine in Hardcaml**, Jane Street's own hardware language, once layout run 6 is
+   green. Write `lyre_engine` in Hardcaml (`hardcaml/`), generate its Verilog, and prove with
+   Yosys and Z3 that it matches `src/lyre_engine.v` on every clock: every register of the
+   engine is visible on its ports, so "all outputs equal" is an inductive invariant and the
+   proof holds forever, not just for a bounded number of clocks. The chip keeps the verified
+   Verilog; the write-up gains Hardcaml code that is proved to be the same circuit. About 3-5
+   days, most of it learning OCaml; Safal must be able to explain every line.
+9. **Lyrebird on an FPGA** (Tang Nano 20K) talking to real UART, I2C and SPI parts. The last
+   Jane Street hardware challenge singled out entries with results on real hardware.
 
 ### Week 3 (Dec 17 - 23): stretch goals, then freeze
 

@@ -172,18 +172,23 @@ not safely killed until the coverage model has a bin that explains why.
 | 2 (Dec 4, 45 min) | fetch both successors one clock early (two memory read ports per engine), 20 ns | Logic depth at the slow corner fell from 9.7 to 5.8 ns (Yosys/ABC estimate), but the extra read ports took wire length from 4.3 m to 7.4 m and routing demand to 116% (Metal3 168%). **Failed: detailed routing could not connect the design.** |
 | 3 (Dec 4, 5 h 6 min) | design of run 1, `CLOCK_PERIOD` 30 ns | **Passed.** 47.7% utilisation after timing repair, 65% global-routing demand, 4.3 m of wire. No setup or hold violations at any corner; routing DRC, Magic DRC and LVS clean. The official gate-level test (`gl_test`, on the hardened netlist) passed. Tiny Tapeout precheck passed. Max-slew and max-capacitance warnings at all corners (warnings, not errors; worth cleaning up). |
 | 4 (Dec 7, 2 h 31 min) | run 3 plus a reset synchroniser (2 flip-flops), 30 ns | **Failed: hold.** 29 violations at the fast corner (1.32 V, -40 C) and 1 at typical, all register to register. Setup met at every corner; routing DRC, Magic DRC and LVS clean; precheck and gate-level test did not run. |
-| 5 (Dec 8) | review fixes (below) and `PL_RESIZER_HOLD_SLACK_MARGIN` 0.1 -> 0.3 ns, 30 ns | Pending. |
+| 5 (Dec 8, 42 min) | review fixes (below) and `PL_RESIZER_HOLD_SLACK_MARGIN` 0.1 -> 0.3 ns, 30 ns | **Failed: detailed routing.** The larger margin made the repair insert 7,529 hold buffers (3,318 in run 4): utilisation 53.5%, wire 5.4 m, Metal3 at 104% of its routing capacity (74% in run 4). |
+| 6 (Dec 8) | same design; margin 0.15 ns before routing, plus the hold repair after global routing (`RUN_POST_GRT_RESIZER_TIMING`, margin 0.05 ns) | Pending. |
 
 Why run 4 failed, from its log. Before repair, 3,148 of the 3,272 flip-flops had a hold
 violation at the fast corner (worst -0.137 ns): many paths are one flip-flop straight into
 another (shift registers, the program memory's write data), and the clock tree's skew at the
 fast corner is larger than those paths. The post-clock-tree repair inserted 3,318 delay
 buffers and reached +0.100 ns, the margin it was asked for. No repair step runs after routing
-in this flow, so the margin is all there is to absorb what the real wires change, and in run 4
-it was not enough for 29 paths. Run 3 had the same picture (3,144 endpoints, 3,285 buffers,
-same margin) and came out just positive. The reset synchroniser is not the cause; the margin
-is. Run 5 asks the repair for 0.3 ns. The clock period does not enter a hold check, so it
-stays at 30 ns. Sign-off counts only for the exact revision the run built: precheck and
+in this flow by default, so the margin is all there is to absorb what the real wires change,
+and in run 4 it was not enough for 29 paths. Run 3 had the same picture (3,144 endpoints,
+3,285 buffers, same margin) and came out just positive. The reset synchroniser is not the
+cause. Why almost every flip-flop needs a buffer: the flow's constraints add 0.25 ns of clock
+uncertainty to every hold check, more than a flip-flop-to-flip-flop path takes at the fast
+corner. So each extra 0.1 ns of margin costs about 2,000 buffers, which is why run 5's 0.3 ns
+did not route. Run 6 uses a little more margin (0.15 ns) and turns on the repair after global
+routing, which sees estimates of the real wires and only has to fix the few paths they push
+over. The clock period does not enter a hold check, so it stays at 30 ns. Sign-off counts only for the exact revision the run built: precheck and
 `gl_test` must pass on run 5 too.
 
 What the runs taught us: the clock is set by one loop, "read the 128-word program memory,

@@ -1,0 +1,34 @@
+name: hardcaml
+# Build the Hardcaml engine, generate its Verilog, and prove it equal to src/lyre_engine.v.
+on:
+  push:
+    paths: ["hardcaml/**", "src/lyre_engine.v", "formal/equiv.*", ".github/workflows/hardcaml.yaml"]
+  workflow_dispatch:
+jobs:
+  equivalence:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: "5.2"
+      - name: Install Hardcaml
+        run: opam install -y dune hardcaml ppx_hardcaml ppx_jane stdio
+      - name: Install Yosys and Z3
+        run: sudo apt-get update && sudo apt-get install -y yosys z3
+      - name: Build and generate Verilog
+        run: |
+          cd hardcaml
+          opam exec -- dune build 2>&1
+          mkdir -p generated
+          opam exec -- dune exec ./bin/generate.exe > /tmp/lyre_engine_hc.v
+          echo "----- generated Verilog -----"; cat /tmp/lyre_engine_hc.v; echo "----- end -----"
+      - name: The committed Verilog is up to date
+        run: |
+          if [ -f hardcaml/generated/lyre_engine_hc.v ]; then
+            diff -u hardcaml/generated/lyre_engine_hc.v /tmp/lyre_engine_hc.v
+          else
+            echo "::warning::hardcaml/generated/lyre_engine_hc.v is not committed yet"
+          fi
+      - name: Prove the Hardcaml engine equal to src/lyre_engine.v
+        run: sh formal/equiv.sh /tmp/lyre_engine_hc.v | tee -a "$GITHUB_STEP_SUMMARY"

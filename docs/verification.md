@@ -183,6 +183,8 @@ small RTL changes of the review sent the placer to a worse solution. Horizontal 
 use Metal3 here, and Metal3 is the layer that overflows. Next change: a lower placement target
 density (`PL_TARGET_DENSITY_PCT` 60 -> 50) to spread the cells, keeping run 6's hold settings.
 
+| 7 (Dec 9) | run 6 with placement target density 50% (was 60%) | Pending. |
+
 Why run 4 failed, from its log. Before repair, 3,148 of the 3,272 flip-flops had a hold
 violation at the fast corner (worst -0.137 ns): many paths are one flip-flop straight into
 another (shift registers, the program memory's write data), and the clock tree's skew at the

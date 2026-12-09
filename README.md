@@ -49,6 +49,7 @@ interval checked against the I2C specification's minimum by the test suite
 | run 4 (December 7, + reset synchroniser) | **failed hold** at the fast corner (29 paths) and typical (1); setup, DRC, LVS clean | not run | not run |
 | run 5 (December 8, review fixes, hold margin 0.3 ns) | **failed routing**: the extra hold buffers did not fit | not run | not run |
 | run 6 (December 8, hold margin 0.15 ns + repair after global routing) | **failed routing**: hold fixed, but the placement's wiring did not fit | not run | not run |
+| current (run 6 + placement density 50%) | run 7 pending | pending | pending |
 
 Only a revision with all three green counts as signed off; what runs 4 to 6 showed and the
 next change are in `docs/verification.md`, "Layout runs". An independent review found eleven

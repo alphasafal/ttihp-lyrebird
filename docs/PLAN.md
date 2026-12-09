@@ -105,15 +105,17 @@ Added after the review, in order of value (no layout run needed):
 6. Ask someone outside the project to write a protocol from `docs/isa.md` and the register
    map alone, and publish their program, trace and the questions they had to ask.
 7. ~~One measured waveform on the README's first screen.~~ Done: `docs/img/i2c_fast_mode.svg`.
-8. **The engine in Hardcaml**, Jane Street's own hardware language, once layout run 6 is
-   green. Write `lyre_engine` in Hardcaml (`hardcaml/`), generate its Verilog, and prove with
+8. ~~**The engine in Hardcaml**~~ **Done (December 9)**: `hardcaml/`, proved equal to the
+   Verilog engine by `formal/equiv.sh`, in CI. Original plan: Write `lyre_engine` in Hardcaml (`hardcaml/`), generate its Verilog, and prove with
    Yosys and Z3 that it matches `src/lyre_engine.v` on every clock: every register of the
    engine is visible on its ports, so "all outputs equal" is an inductive invariant and the
    proof holds forever, not just for a bounded number of clocks. The chip keeps the verified
    Verilog; the write-up gains Hardcaml code that is proved to be the same circuit. About 3-5
    days, most of it learning OCaml; Safal must be able to explain every line.
 9. **Lyrebird on an FPGA** (Tang Nano 20K) talking to real UART, I2C and SPI parts. The last
-   Jane Street hardware challenge singled out entries with results on real hardware.
+   Jane Street hardware challenge singled out entries with results on real hardware. The
+   build is ready (`fpga/`, bitstream from CI, timing met at 27 MHz); what is left needs the
+   board: flash it, wire a Pico, run the demos in `fpga/README.md`, record what works.
 
 ### Week 3 (Dec 17 - 23): stretch goals, then freeze
 

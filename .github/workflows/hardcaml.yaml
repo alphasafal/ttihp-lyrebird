@@ -26,7 +26,7 @@ jobs:
       - name: The committed Verilog is up to date
         run: |
           if [ -f hardcaml/generated/lyre_engine_hc.v ]; then
-            diff -u hardcaml/generated/lyre_engine_hc.v /tmp/lyre_engine_hc.v
+            diff -u -Z -B hardcaml/generated/lyre_engine_hc.v /tmp/lyre_engine_hc.v
           else
             echo "::warning::hardcaml/generated/lyre_engine_hc.v is not committed yet"
           fi

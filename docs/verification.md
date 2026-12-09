@@ -15,6 +15,7 @@ right. Each layer below checks the layer before it from a different direction.
 | 3 | Functional coverage | Did the random tests go everywhere? | part of 2 |
 | 4 | Mutation testing | Does the suite notice a planted bug? | `python3 test/mutate.py` |
 | 5 | Formal proof | Is the timing guarantee true for all programs? Does one firmware meet its spec? | `sh formal/run.sh` |
+| 6 | Cross-language equivalence | Is the engine written in Hardcaml the same circuit as the Verilog one? | `sh formal/equiv.sh` |
 
 Plus a synthesis check: the same protocol tests on the gate-level netlist.
 
@@ -112,6 +113,21 @@ planted bug is not caught. This is a bounded proof: one run per PERIOD value, de
 arrival times. A cover statement confirms that complete frames are reachable, so the proof is
 not vacuous.
 
+### 6. The engine in Hardcaml, proved equal
+
+`hardcaml/src/engine.ml` is the engine written a second time, in Hardcaml (Jane Street's
+hardware language), by translating the Verilog section by section rather than by any
+automatic conversion. `formal/equiv.sh` builds a miter: both engines get the same inputs from
+the solver, and every output must be equal on every clock. The engine's outputs include all
+of its state (program counter, registers, carry, timer, period, outputs and enables, LATE, and
+the debug bits that expose the prescaler, step request, event history and timing chain), so
+"all outputs equal" is an inductive invariant. A bounded check over the first 8 clocks from
+reset plus a 2-step induction therefore prove the two engines equal for every input sequence,
+forever. A cover statement shows the solver reaching real execution, and the script plants a
+one-line difference in the Verilog (the prescaler counting down by two) and requires the proof
+to fail. CI compiles the OCaml, generates the Verilog, checks it matches the committed
+`hardcaml/generated/lyre_engine_hc.v`, and runs the proof.
+
 ### Synthesis and gate level
 
 `syn/run.sh` synthesises the design with Yosys to the IHP sg13cmos5l cells. The protocol
@@ -136,6 +152,8 @@ Python 3.13.
 | Functional coverage | 171 of 171 bins |
 | Mutation testing | 38 mutants, full campaign on the final code: 37 killed, 0 survived, 1 equivalent (a redundant guard in the FIFO: nothing in the design can pop an empty FIFO) |
 | Formal, all programs | 10 assertions in `lyre_engine`: bounded check to depth 12 and induction (k = 2) both pass |
+| Hardcaml equivalence | the Hardcaml engine (`hardcaml/src/engine.ml`, 1,676 lines of generated Verilog) equals `src/lyre_engine.v`: base case over 8 clocks (24 s), induction (1 s), cover reached; the planted difference fails the proof. Compiled and proved in CI, and the proof repeated locally on the generated Verilog |
+| FPGA build (Tang Nano 20K) | the unchanged RTL builds with the open-source Gowin flow: 8,925 of 20,736 LUT4 (43%), 1,841 flip-flops (11%), the program memory in 144 small RAMs; timing met at 27 MHz (maximum 38.9 MHz). Not yet run on a board |
 | Formal, UART TX firmware | PERIOD = 1 to depth 36 (5 min) and PERIOD = 2 to depth 46 (14 min): pass for all 256 bytes and all arrival times in the window, frame finished within 10 x (PERIOD + 1) + 3 clocks of delivery; cover reached (a complete frame by step 27); the planted 0x42 bug fails the proof (2 min), and `formal/run.sh` exits 1 if the solver is broken |
 | Synthesis (Yosys, IHP sg13cmos5l) | 16,600 cells, 3,273 flip-flops, no latches, 0.402 mm2 of cells = 33% of the 1724 x 711 um tile (December 8); longest logic path 6.2 ns (typical) and 9.7 ns (slow corner) before wiring (ABC estimates, December 3). Layout results below |
 | Gate level | 13 of 13 tests pass on the December 8 Yosys netlist with the IHP cell models (9 min; the random lock-step test has no golden model to compare with there). The `gl_test` action runs them on the real hardened netlist |

@@ -61,7 +61,8 @@ problems, all reproduced and fixed with a test each; writing those tests found o
 | Engines | 4, running concurrently, 128 shared program words |
 | Protocols so far | 7 wire protocols (UART, SPI, I2C, 1-Wire, WS2812, PS/2, Manchester), with SPI and I2C in both roles: 12 programs, all firmware for the same chip, plus a CRC-16 and a pin-turnaround example; see the table below |
 | Four at once | four engines on four different programs: UART TX + UART RX + SPI controller + I2C controller in 93 of 128 words; WS2812 + 1-Wire + SPI target + PS/2 in 85 |
-| Tests | 13 RTL tests and 19 model tests pass; RTL and golden model compared on every clock (about 760,000 per run); 171/171 coverage bins; 37 of 38 planted bugs caught and the other one has no observable effect; timing guarantee proved for all programs; I2C wire timing checked against the specification |
+| Tests | 13 RTL tests and 19 model tests pass; RTL and golden model compared on every clock (about 760,000 per run); 171/171 coverage bins; 37 of 38 planted bugs caught and the other one has no observable effect; timing guarantee proved for all programs; I2C wire timing checked against the specification; the engine written again in Hardcaml and proved to be the same circuit |
+| On an FPGA | builds for a Tang Nano 20K (43% of its logic, timing met at 27 MHz) with a guide for first demos; not yet run on a board |
 | Size | 16,600 cells, 3,273 flip-flops, 0.40 mm2 of cells (Yosys estimate) = 33% of the 8x4 tile; 47.7% utilisation after layout and hold repair (run 3) |
 | Speed | 33 MHz signed off at the slow corner (1.08 V, 125 C); the first layout run met 62.5 MHz at the typical corner (1.2 V, 25 C) |
 
@@ -109,6 +110,8 @@ sh syn/run.sh <sg13cmos5l typ .lib> 7 4       # area estimate (needs yosys and t
 | `docs/architecture.md` | the design, the host port, the register map, known limits |
 | `docs/isa.md` | instruction set and assembler reference |
 | `docs/verification.md` | how it is verified, results, what is not verified, AI usage |
+| `hardcaml/` | the engine written again in Hardcaml, with a proof that it is the same circuit |
+| `fpga/` | Lyrebird on a Tang Nano 20K FPGA board: wrapper, pins, build, first demos |
 | `docs/PLAN.md` | the plan to the January 18 deadline |
 | `src/` | RTL (about 650 lines of Verilog) |
 | `tools/lyre/` | assembler with deadline analysis, golden model, device models |

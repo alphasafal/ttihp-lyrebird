@@ -55,7 +55,7 @@ Not done:
 2. ~~Get the `gds` action green.~~ Done on the third run (see `docs/verification.md`). The
    `gds` workflow now only starts on changes to `src/` or `info.yaml`,
    because each run costs about 5 hours of Actions time; start one by hand when you want it.
-   **Watch your Actions minutes**: a private repository on GitHub Free gets 2,000 a month.
+   The repository is public since December 9, so GitHub Actions minutes are free.
 3. ~~Make `test` and `gl_test` green.~~ Done.
 4. Fill in the sign-up form on the competition page (it only adds you to the update list)
    and join the Tiny Tapeout Discord competitions channel.

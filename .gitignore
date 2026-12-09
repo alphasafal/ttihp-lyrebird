@@ -16,3 +16,4 @@ formal/build/
 syn/netlist.v
 syn/synth.log
 syn/stat.txt
+fpga/build/

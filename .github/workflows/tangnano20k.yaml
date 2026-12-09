@@ -1,0 +1,19 @@
+name: tangnano20k
+# Bitstream for the Sipeed Tang Nano 20K with the open-source Gowin flow; download it from the
+# run's artifacts and flash it with: openFPGALoader -b tangnano20k lyrebird.fs
+on:
+  push:
+    paths: ["src/**", "fpga/**", ".github/workflows/tangnano20k.yaml"]
+  workflow_dispatch:
+jobs:
+  bitstream:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: YosysHQ/setup-oss-cad-suite@v3
+      - name: Build
+        run: sh fpga/build.sh | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lyrebird-tangnano20k
+          path: fpga/build/lyrebird.fs

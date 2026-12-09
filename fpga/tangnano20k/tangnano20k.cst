@@ -1,0 +1,43 @@
+// Lyrebird on the Tang Nano 20K. Pin numbers from Sipeed's example constraints and the board
+// schematic (v3921). Check them against the pinout card in the box before wiring anything.
+// Kept off pins 71-76 and 86 (driven by the on-board BL616) and 51 (PLL clock input).
+// Do not insert a micro-SD card: uio[6]/uio[7] share its data lines (80, 85).
+IO_LOC "clk" 4;
+// host port (connect a Raspberry Pi Pico running host/lyrebird.py)
+IO_LOC "ui[0]" 25;   // HOST_CSN
+IO_LOC "ui[1]" 26;   // HOST_SCK
+IO_LOC "ui[2]" 27;   // HOST_MOSI
+IO_LOC "uo[3]" 28;   // HOST_MISO
+// USB serial through the on-board BL616: shows up on the PC with no extra wiring
+IO_LOC "ui[3]" 70;   // PC -> chip (UART RX)
+IO_LOC "uo[4]" 69;   // chip -> PC (UART TX)
+IO_LOC "ui[4]" 29;
+IO_LOC "ui[5]" 30;
+IO_LOC "ui[6]" 31;
+IO_LOC "ui[7]" 88;   // button S1
+// outputs on the LED pins (also on the header): an LED lights while its output is low
+IO_LOC "uo[0]" 15;
+IO_LOC "uo[1]" 16;
+IO_LOC "uo[2]" 17;
+IO_LOC "uo[5]" 18;
+IO_LOC "uo[6]" 19;
+IO_LOC "run_n" 20;
+IO_LOC "uo[7]" 79;   // on-board WS2812 RGB LED (also on the header)
+IO_LOC "uio[0]" 41;
+IO_LOC "uio[1]" 42;
+IO_LOC "uio[2]" 48;
+IO_LOC "uio[3]" 49;
+IO_LOC "uio[4]" 52;
+IO_LOC "uio[5]" 53;
+IO_LOC "uio[6]" 80;  // I2C SCL by convention
+IO_LOC "uio[7]" 85;  // I2C SDA by convention
+IO_PORT "clk" IO_TYPE=LVCMOS33;
+IO_PORT "ui[0]" IO_TYPE=LVCMOS33; IO_PORT "ui[1]" IO_TYPE=LVCMOS33; IO_PORT "ui[2]" IO_TYPE=LVCMOS33;
+IO_PORT "ui[3]" IO_TYPE=LVCMOS33; IO_PORT "ui[4]" IO_TYPE=LVCMOS33; IO_PORT "ui[5]" IO_TYPE=LVCMOS33;
+IO_PORT "ui[6]" IO_TYPE=LVCMOS33; IO_PORT "ui[7]" IO_TYPE=LVCMOS33;
+IO_PORT "uo[0]" IO_TYPE=LVCMOS33; IO_PORT "uo[1]" IO_TYPE=LVCMOS33; IO_PORT "uo[2]" IO_TYPE=LVCMOS33;
+IO_PORT "uo[3]" IO_TYPE=LVCMOS33; IO_PORT "uo[4]" IO_TYPE=LVCMOS33; IO_PORT "uo[5]" IO_TYPE=LVCMOS33;
+IO_PORT "uo[6]" IO_TYPE=LVCMOS33; IO_PORT "uo[7]" IO_TYPE=LVCMOS33; IO_PORT "run_n" IO_TYPE=LVCMOS33;
+IO_PORT "uio[0]" IO_TYPE=LVCMOS33; IO_PORT "uio[1]" IO_TYPE=LVCMOS33; IO_PORT "uio[2]" IO_TYPE=LVCMOS33;
+IO_PORT "uio[3]" IO_TYPE=LVCMOS33; IO_PORT "uio[4]" IO_TYPE=LVCMOS33; IO_PORT "uio[5]" IO_TYPE=LVCMOS33;
+IO_PORT "uio[6]" IO_TYPE=LVCMOS33; IO_PORT "uio[7]" IO_TYPE=LVCMOS33;

@@ -1,0 +1,85 @@
+# Lyrebird on a Tang Nano 20K
+
+The chip's RTL, unchanged, on a Sipeed Tang Nano 20K FPGA board (Gowin GW2AR-18) at the board's
+27 MHz clock. It lets the firmware talk to real devices before the silicon exists.
+
+**Not yet tried on the board.** The bitstream is built by CI with the open-source Gowin flow;
+pin numbers come from Sipeed's example constraints and the board schematic. Check them against
+the pinout card in the box before wiring anything.
+
+## Get the bitstream
+
+* From CI: the `tangnano20k` workflow builds it on every change to `src/` or `fpga/`. Open the
+  run on GitHub and download the `lyrebird-tangnano20k` artifact (`lyrebird.fs`). The run's
+  summary shows the resources used and the maximum clock frequency.
+* Or locally, with [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) installed:
+  `sh fpga/build.sh` writes `fpga/build/lyrebird.fs`.
+
+Flash it over the board's USB-C port with
+[openFPGALoader](https://github.com/trabucayre/openFPGALoader):
+`openFPGALoader -b tangnano20k lyrebird.fs` (add `-f` to keep it after power-off).
+LED5 lights when Lyrebird is out of reset.
+
+## Wiring
+
+The chip loads its programs over its host port, so a host is needed: a Raspberry Pi Pico (any
+model) running MicroPython and `host/lyrebird.py`. Four wires and ground:
+
+| Pico | Tang Nano 20K pin | Lyrebird |
+|---|---|---|
+| GP17 | 25 | `ui[0]` HOST_CSN |
+| GP18 | 26 | `ui[1]` HOST_SCK |
+| GP19 | 27 | `ui[2]` HOST_MOSI |
+| GP16 | 28 | `uo[3]` HOST_MISO |
+| GND | GND | |
+
+The other pins:
+
+| Lyrebird | Board pin | What is there |
+|---|---|---|
+| `ui[3]` | 70 | USB serial from the PC (through the on-board BL616) |
+| `uo[4]` | 69 | USB serial to the PC: a UART on `uo[4]` appears as a serial port on the PC |
+| `uo[7]` | 79 | the on-board WS2812 RGB LED (also on the header) |
+| `uo[0]`, `uo[1]`, `uo[2]`, `uo[5]`, `uo[6]` | 15, 16, 17, 18, 19 | LED0-LED4 (lit while the output is low), also on the header |
+| `ui[4]`, `ui[5]`, `ui[6]` | 29, 30, 31 | header |
+| `ui[7]` | 88 | button S1 |
+| `uio[0]` - `uio[5]` | 41, 42, 48, 49, 52, 53 | header |
+| `uio[6]`, `uio[7]` | 80, 85 | header; I2C SCL and SDA by convention. Shared with the micro-SD slot: leave it empty |
+
+All pins are 3.3 V. Pins 71-76 and 86 are driven by the on-board BL616 and pin 51 is a clock
+input, so nothing is placed there.
+
+## First demos
+
+On the PC, assemble the programs: `python3 tools/lyre-as fw/uart_tx.s -o uart_tx.hex` (and the
+same for `ws2812.s` and `i2c_ctrl.s`). Copy them and `host/lyrebird.py` to the Pico. In its
+REPL:
+
+```python
+import lyrebird
+ly = lyrebird.Lyrebird(fpga=True)          # checks the ID over the host port
+
+# 1. UART to the PC over the same USB cable: open the board's serial port at 115200 baud
+ly.load(lyrebird.read_hex("uart_tx.hex"))
+ly.engine(0, period=233, oinit=1, pins={4: 0})   # 27 MHz / 234 = 115,385 baud on uo[4]
+ly.send(0, b"hello from Lyrebird\r\n")
+```
+
+```python
+# 2. The on-board RGB LED
+ly.wr(lyrebird.CTRL, 0)                    # stop engine 0 (program read-back borrows its port)
+ly.load(lyrebird.read_hex("ws2812.hex"))
+ly.engine(0, period=10, pins={7: 0})       # 0.41 us ticks on uo[7]
+ly.send(0, bytes([0x10, 0x00, 0x00]))      # G, R, B: dim green
+```
+
+```python
+# 3. An I2C device (EEPROM, sensor module with pull-ups) on pins 80 (SCL) and 85 (SDA)
+ly.wr(lyrebird.CTRL, 0)
+ly.load(lyrebird.read_hex("i2c_ctrl.hex"))
+ly.engine(0, period=67, ins=(15, 14, 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})   # 98 kHz
+# then push commands as described at the top of fw/i2c_ctrl.s; PERIOD 17 gives Fast mode (360 kHz)
+```
+
+The I2C settings for 27 MHz were checked on the golden model with the same wire-timing monitor
+as the tests: PERIOD 67 and 17 meet every specification minimum, PERIOD 16 does not.

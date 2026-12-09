@@ -1,6 +1,7 @@
-"""Lyrebird driver for the Tiny Tapeout demo board (RP2350 + Tiny Tapeout MicroPython SDK).
+"""Lyrebird driver for MicroPython: the Tiny Tapeout demo board (RP2350 + Tiny Tapeout SDK), or
+a plain Raspberry Pi Pico wired to Lyrebird on a Tang Nano 20K FPGA (fpga/README.md).
 
-NOT YET TRIED ON HARDWARE. Pin numbers are from the SDK's v3 board map (gpio_map_dbv3.py).
+NOT YET TRIED ON HARDWARE. Demo-board pins are from the SDK's v3 board map (gpio_map_dbv3.py).
 
 On your computer:   python3 tools/lyre-as fw/uart_tx.s -o uart_tx.hex
 Copy this file and uart_tx.hex to the board, then in the REPL:
@@ -12,7 +13,6 @@ Copy this file and uart_tx.hex to the board, then in the REPL:
 """
 import time
 from machine import Pin, SPI
-from ttboard.demoboard import DemoBoard
 
 CTRL, ENTRY, PERIOD, PRESC, INSEL, INSEL2, FIFO, FSTAT = range(8)
 PINMAP, FLAGS, ID = 0x40, 0x50, 0x51
@@ -21,15 +21,19 @@ def read_hex(path):
     return [int(l, 16) for l in open(path) if l.strip()]
 
 class Lyrebird:
-    def __init__(s, clock_hz=33_000_000, sck_hz=1_000_000):
-        s.tt = DemoBoard.get()
-        s.tt.shuttle.tt_um_alphasafal_lyrebird.enable()
-        s.tt.ui_in.value = 0b1001                     # host CSn and UART RX (ui_in[3]) idle high
-        s.tt.clock_project_PWM(clock_hz)
-        s.tt.reset_project(True); time.sleep_ms(2); s.tt.reset_project(False)
-        # host port: ui_in[0] CSn = GP17, ui_in[1] SCK = GP18, ui_in[2] MOSI = GP19, uo_out[3] MISO = GP36
+    def __init__(s, clock_hz=33_000_000, sck_hz=1_000_000, fpga=False):
+        """fpga=True: a Pico wired to the Tang Nano 20K (27 MHz clock and reset come from the FPGA)."""
+        if not fpga:
+            from ttboard.demoboard import DemoBoard
+            s.tt = DemoBoard.get()
+            s.tt.shuttle.tt_um_alphasafal_lyrebird.enable()
+            s.tt.ui_in.value = 0b1001                 # host CSn and UART RX (ui_in[3]) idle high
+            s.tt.clock_project_PWM(clock_hz)
+            s.tt.reset_project(True); time.sleep_ms(2); s.tt.reset_project(False)
+        # host port: ui_in[0] CSn = GP17, ui_in[1] SCK = GP18, ui_in[2] MOSI = GP19,
+        # uo_out[3] MISO = GP36 on the demo board, GP16 on a Pico
         s.cs = Pin(17, Pin.OUT, value=1)
-        s.spi = SPI(0, baudrate=sck_hz, polarity=0, phase=0, sck=Pin(18), mosi=Pin(19), miso=Pin(36))
+        s.spi = SPI(0, baudrate=sck_hz, polarity=0, phase=0, sck=Pin(18), mosi=Pin(19), miso=Pin(16 if fpga else 36))
         assert s.rd(ID) == 0x4C59, "no Lyrebird on the host port (check clock, reset, project select)"
 
     def _frame(s, cmd, addr, words=(), n=0):

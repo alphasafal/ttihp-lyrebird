@@ -82,7 +82,26 @@ It found holes; they are listed with the results below.
 
 Two different kinds of statement, both checked with Yosys and yosys-smtbmc (Z3).
 
-**For every program.** `src/lyre_engine.v` ends with a block of properties (under
+**For every program, stated independently.** `formal/fv_engine.v` writes the engine's timing
+rules a second time, from `docs/isa.md`, using only the engine's ports: when an engine clock
+happens (prescaler, run, single step, hold), when an instruction must execute, what the bit
+timer holds, what a chain is. With the instruction word, pins, FIFOs and host left free on
+every clock, it then proves that the engine does exactly that:
+
+* an instruction executes on the first engine clock on which it is ready, not earlier and
+  not later, so a pinned instruction that is ready when the timer expires runs on that clock;
+* two pinned instructions of a chain are at least `PERIOD + 1` engine clocks apart, and
+  exactly that when the second was ready in time; with no prescaler and the engine left
+  running this is `PERIOD + 1` chip clocks;
+* `LATE` rises if and only if a pinned instruction of a chain ran later than that, and falls
+  only when the host clears it.
+
+Base case, induction and five cover statements (an on-time pinned instruction, a missed tick,
+a late one excused by a wait, a single step, a prescaled clock) all pass. `formal/run.sh`
+then builds seven wrong engines and requires each to fail; five of them satisfy the older
+properties described next, which is why this file exists (review round 3).
+
+**For every program, in the engine's own terms.** `src/lyre_engine.v` ends with a block of properties (under
 `` `ifdef FORMAL``). The instruction input, the pins, the FIFOs and the host are left
 completely unconstrained, so a proof covers every program that could ever be loaded:
 
@@ -105,12 +124,13 @@ induction step found the unreachable state and the invariant was strengthened.
 
 **For one firmware.** `formal/fv_uart_tx.v` puts the engine RTL together with the assembled
 `fw/uart_tx.s` and an independent definition of a UART frame, and asks the model checker
-whether any data byte, delivered by the host at any moment, can produce anything other than a
-cycle-exact 8N1 frame, a missed deadline, or a frame that does not finish within
-`10 x (PERIOD + 1) + 3` clocks of the moment the host delivered the byte. The deadline counts
+whether any two data bytes, delivered by the host at any moments (together, apart, or the
+second during the first frame), can produce anything other than two cycle-exact 8N1 frames
+and an idle line afterwards, a missed deadline, or a frame that does not finish within
+`10 x (PERIOD + 1) + 3` clocks of the moment it could start. The deadline counts
 from delivery, so a firmware or engine bug that left the byte waiting in the FIFO fails it:
 `formal/run.sh` plants exactly that bug (an engine that never pulls 0x42) and requires the
-proof to fail. The script exits non-zero if any proof fails, any cover is unreached, or the
+proof to fail, and does the same with a firmware that sends one byte and then stops. The script exits non-zero if any proof fails, any cover is unreached, or the
 planted bug is not caught. This is a bounded proof: one run per PERIOD value, deep enough for a whole frame plus a window of
 arrival times. A cover statement confirms that complete frames are reachable, so the proof is
 not vacuous.
@@ -148,17 +168,17 @@ Python 3.13.
 | Check | Result |
 |---|---|
 | Lint | Verilator 5.020 `-Wall -Wno-DECLFILENAME`: clean |
-| Firmware on the golden model | 19 of 19 tests pass. UART TX bit-exact from 2 to 200,000 clocks per bit (with the prescaler); UART RX including a dropped bad frame, back-to-back frames with no idle time at 8, 16 and 286 clocks per bit (and a check that 4 fails without an idle bit); SPI controller modes 0-3; SPI target to 8 clocks per SCK half period with MISO stable while SCK is high (and a check that 6 is not reliable); I2C controller write, repeated start, read, NAK, absent device, with and without clock stretching, and wire timing within the I2C minimums at Standard mode (PERIOD 82) and Fast mode (PERIOD 21) with and without stretching (and a check that PERIOD 20 violates SCL low); I2C target ignoring another address, write, repeated start, read with NAK and a transfer after it, NAK of a byte the full FIFO refused and recovery; 1-Wire reset/presence, write, read, empty bus; WS2812 pulse widths and exact bit period; PS/2 with a parity error dropped; Manchester transmit on the exact half-bit grid, and receive with the transmitter's bit period 10% shorter or longer (clock recovery); pin turnaround; CRC-16/USB check value 0xB4C8; deadline bound |
-| RTL suite | 17 of 17 tests pass (13 at the time of layout run 7; a two-line pulse receiver and three host-port tests were added afterwards), including four protocols running at once (twice), the I2C target with FIFO overflow, I2C wire timing checked at Fast mode, UART back-to-back frames, a single step landing inside a program read-back, and FIFO reads abandoned part-way |
-| Lock-step | about 900,000 clocks in one run of the suite (760,000 with the 13 tests of December 8), every engine compared on every clock, no mismatch. The random test alone: 348,055 clocks, 144,602 instructions executed. Seeds 1-4 of the random test were also run during development, each about 330,000 clocks |
+| Firmware on the golden model | 22 of 22 tests pass (three added on December 10: a UART sender that is off frequency, UART overrun, and an I2C controller that stops or restarts while the target transmits). UART TX bit-exact from 2 to 200,000 clocks per bit (with the prescaler); UART RX including a dropped bad frame, back-to-back frames with no idle time at 8, 16 and 286 clocks per bit (and a check that 4 fails without an idle bit); SPI controller modes 0-3; SPI target to 8 clocks per SCK half period with MISO stable while SCK is high (and a check that 6 is not reliable); I2C controller write, repeated start, read, NAK, absent device, with and without clock stretching, and wire timing within the I2C minimums at Standard mode (PERIOD 82) and Fast mode (PERIOD 21) with and without stretching (and a check that PERIOD 20 violates SCL low); I2C target ignoring another address, write, repeated start, read with NAK and a transfer after it, NAK of a byte the full FIFO refused and recovery; 1-Wire reset/presence, write, read, empty bus; WS2812 pulse widths and exact bit period; PS/2 with a parity error dropped; Manchester transmit on the exact half-bit grid, and receive with the transmitter's bit period 10% shorter or longer (clock recovery); pin turnaround; CRC-16/USB check value 0xB4C8; deadline bound |
+| RTL suite | 21 of 21 tests pass (13 at the time of layout run 7; added since: a two-line pulse receiver, three host-port tests, corner values and same-clock collisions, reset without a clock, host frame timing at its documented minimums, and the post-freeze programs in lock-step), including four protocols running at once (twice), the I2C target with FIFO overflow, I2C wire timing checked at Fast mode, UART back-to-back frames, a single step landing inside a program read-back, and FIFO reads abandoned part-way |
+| Lock-step | about 1.2 million clocks in one run of the suite (760,000 with the 13 tests of December 8), every engine compared on every clock, no mismatch. The random test alone: 348,055 clocks, 144,602 instructions executed. In CI the seed is the run number, so every run uses a new one. Seeds 1-4 of the random test were also run during development, each about 330,000 clocks |
 | Functional coverage | 171 of 171 bins (what the bins do not cover: "What is not verified") |
-| Mutation testing | 38 mutants, full campaign on the final code: 37 killed, 0 survived, 1 equivalent (a redundant guard in the FIFO: nothing in the design can pop an empty FIFO) |
-| Formal, all programs | 10 assertions in `lyre_engine`: bounded check to depth 12 and induction (k = 2) both pass |
+| Mutation testing | 54 mutants: the 38 of December 8 (37 killed, 1 equivalent: a redundant guard in the FIFO) and 16 planted by a reviewer on December 10, all of which passed the suite as it then was. With the tests added since, each of the 16 is killed by the test written for it, except one that a simulation cannot see (the host port tapping the first synchroniser stage; checked by reading). The full campaign runs in CI (`verify` workflow, `mutation` job) and its log is the record |
+| Formal, all programs | `formal/fv_engine.v` together with the 10 assertions inside `lyre_engine`: bounded check to depth 12 (27 s), induction with k = 2 (4 s), all five covers reached by step 7. Seven wrong engines each fail |
 | Hardcaml equivalence | the Hardcaml engine (`hardcaml/src/engine.ml`, 1,676 lines of generated Verilog) equals `src/lyre_engine.v`: base case over 8 clocks (24 s), induction (1 s), cover reached; the planted difference fails the proof. Compiled and proved in CI, and the proof repeated locally on the generated Verilog. This shows the translation is exact; it is not a second opinion on the design |
 | FPGA build (Tang Nano 20K) | the unchanged RTL builds with the open-source Gowin flow: 9,361 of 20,736 LUT4 (45%), 1,841 flip-flops (11%), the program memory in 144 small RAMs, all 26 pins placed; timing met at 27 MHz (maximum 36.8 MHz). Not yet run on a board |
-| Formal, UART TX firmware | PERIOD = 1 to depth 36 (5 min) and PERIOD = 2 to depth 46 (14 min): pass for all 256 bytes and all arrival times in the window, frame finished within 10 x (PERIOD + 1) + 3 clocks of delivery; cover reached (a complete frame by step 27); the planted 0x42 bug fails the proof (2 min), and `formal/run.sh` exits 1 if the solver is broken |
+| Formal, UART TX firmware | PERIOD 1: two frames, bounded check to depth 56, for all byte pairs and all arrival times in the window; a cover reaches two whole frames at step 48. PERIOD 2: one frame, depth 46. The engine that never pulls 0x42 fails the proof within 3 minutes; the firmware that sends one byte must fail it too. The depth-56 check takes about an hour with Z3, so these run in the `verify` workflow (`formal` job), whose log is the record |
 | Synthesis (Yosys, IHP sg13cmos5l) | 16,600 cells, 3,273 flip-flops, no latches, 0.402 mm2 of cells = 33% of the 1724 x 711 um tile (December 8); longest logic path 6.2 ns (typical) and 9.7 ns (slow corner) before wiring (ABC estimates, December 3). Layout results below |
-| Gate level | 13 of 13 tests of that date pass on the December 8 Yosys netlist with the IHP cell models (9 min; the random lock-step test has no golden model to compare with there). The `gl_test` action runs them on the real hardened netlist |
+| Gate level | 21 of 21 tests pass on the Yosys netlist with the IHP cell models (December 10, 20 min), with the firmware and tests of this revision; three of them (register read-back against the model, the post-freeze programs and the random test) need the golden model and check nothing there, so 18 that check something. The `gl_test` action runs them on the real hardened netlist; its last run (layout run 7) had the 13 tests of that date |
 
 ### What mutation testing changed
 
@@ -298,32 +318,42 @@ Their reports are long; this is the summary.
 **No difference between RTL and golden model was found, and no bug in `src/`.** The findings
 are about firmware, tests, proofs, the host path, the layout account and the documents.
 
-Fixed in this revision (no hardware change):
+Fixed since (no hardware change):
 
 * the layout account above, rewritten from the logs (eight statements were wrong or stronger
   than the evidence);
 * the novelty claim: the timing mechanism is known prior art (README, "Prior art");
-* three host-port tests from the review: a FIFO read burst, read-back of every register
-  against the model, and MISO staying reserved. Before them, five wrong read-back paths
-  planted together passed the whole suite;
-* the random test now fails if lock-step is not active (renaming one instance used to turn
-  it off silently);
-* the model tests and the quick-start test run in CI;
+* firmware, each with a test that fails on the old code, on the model and on the RTL:
+  the I2C target now sees START and STOP while it transmits (P-01); the UART receiver samples
+  mid-bit and takes a sender that is off frequency (P-02, V7); a UART overrun drops the byte
+  and sets a flag instead of delivering wrong data (P-03); the SPI controller samples MISO a
+  clock later in modes 0 and 2 (P-06);
+* the engine proof: `formal/fv_engine.v`, which the five wrong engines of the review fail
+  (V1); the UART proof covers two frames and rejects a transmitter that sends one byte (V6);
+* tests for every planted bug that survived: compare operands, three same-clock priorities,
+  a step requested in reset, reset without a clock, five read-back paths, a register read
+  burst, MISO staying reserved (R3, V4, V5). All are in `test/mutate.py` now;
+* the random test fails if lock-step is not active (V9) and CI uses a new seed on every run
+  (V10);
+* CI runs the model tests, the quick-start test, the post-freeze checks, the proofs, lint and
+  the mutation campaign, and keeps their logs (V2, V3);
+* the assembler says what it does not check: programs without `@`, a blocking FIFO access
+  between pinned instructions and the PERIOD that keeps the grid across it, and waits that
+  can end on the tick (FX-1, J7). It no longer calls `fw/ws2812.s` safe at PERIOD 1 without
+  adding that PERIOD 4 is needed across the pull;
 * the host driver (reset on connect, idle level written before a pin is enabled, `stream`);
 * document errors: word counts, I2C rates (98 and 359 kHz), PS/2 scope, FPGA pin notes,
-  stale status lines, the limits of the timing checks;
-* eleven protocol programs written by the flexibility reviewer are in `after_freeze/`.
+  stale status lines, behaviour the ISA had left open;
+* eleven protocol programs written by the flexibility reviewer are in `after_freeze/`; their
+  nominal results are checked in CI, and all of them run on the RTL in lock-step.
 
-Open, with the reviewer's identifier (details and order of work in `docs/ROADMAP.md`):
+Open, with the reviewer's identifier (order of work in `docs/ROADMAP.md`):
 
 | Area | Finding |
 |---|---|
-| Firmware | P-01 the I2C target ignores START and STOP while it transmits, so a controller that stops early can have its next transfer corrupted. P-02 the UART receiver samples 1 to 2.5 clocks late and cannot catch up with a sender that is slightly fast: at 8 clocks per bit a sender 0.25% fast loses data; 16 clocks per bit with idle time, or 33 back to back, tolerate 2%. P-03 a UART overrun delivers wrong bytes instead of dropping one. P-06 the SPI controller samples MISO with 30 ns to spare at clk/6. P-07 the I2C controller reports ACK when SDA is stuck low and hangs when SCL is. P-05, FX-9 the PS/2 and two-line receivers never resynchronise. Fixes for P-01, P-02, P-03 and P-06 were validated by the reviewer on the model and are not merged yet |
-| Host path | R2, FX-2, FX-7: 4-byte FIFOs, one byte per 128 clocks, no overflow or underrun flag. A slow host makes the UART receiver deliver bytes that were never sent. R4, R5: the host port's timing is not specified; CS rising together with the last SCK edge loses a write; reads fail at clk/6 from an unsynchronised host |
-| Timing checks | FX-1, J7: a receiver that waits for "an edge or the tick" has a bit spacing of PERIOD + 1 + the instructions after the wait. Neither LATE nor the assembler reports it. The assembler calls `fw/ws2812.s` safe at PERIOD 1, where its bits are off the grid |
-| Proofs | V1: the engine proof passes on five deliberately wrong engines, one of which runs every pinned instruction one clock late. See "What is not verified". V6: the UART proof covers one frame after reset; a transmitter that can send only one byte passes it |
-| Tests | V5: seven more planted bugs survive the suite (`cmpi` comparing the low byte only, signed `cmplt`, three same-clock priorities, a single step during reset, the reset synchroniser without its asynchronous clear). V8: 24 of the 64 shift bins are duplicate encodings. V10: CI replays one random seed. V11, P-15: the device models are ideal and accept waveforms a real device would not |
-| CI | formal proofs, mutation testing and lint are not run in CI and have no stored logs |
+| Firmware | P-07 the I2C controller reports ACK when SDA is stuck low and hangs when SCL is. P-04 the I2C target cannot stretch the clock and sends 0xFF when the host is late. P-05, FX-9 the PS/2 and two-line receivers never resynchronise. P-11 1-Wire has no search and sits on the minimum times |
+| Host path | R2, FX-2, FX-7: 4-byte FIFOs, one byte per 128 clocks, no overflow flag in hardware (the UART receiver now has one in firmware). R5: reads fail at clk/6 from a host that is not synchronous to the chip clock (clk/8 is the tested limit); the frame timing minimums are tested with a synchronous host only |
+| Tests | V8: 24 of the 64 shift bins are duplicate encodings, and there are no bins for operand values. V11, P-15: apart from the UART sender, the device models are ideal and accept waveforms a real device would not |
 | Design | 128 words, no call and return, four registers, two events per wait, 16-bit right-shifting CRC only, whole-clock periods. A complete USB device and 10BASE-T do not fit (flexibility report) |
 
 ## What is not verified
@@ -331,35 +361,30 @@ Open, with the reviewer's identifier (details and order of work in `docs/ROADMAP
 * **Sign-off is per revision, and its margin is small** ("Layout runs" above).
 * **No hardware.** Nothing has run on an FPGA or on silicon. The FPGA build and the demo
   script have been checked in simulation only.
-* **The engine proof is weaker than its headline.** The properties are stated in terms of the
-  engine's own internal signals (`chain`, `stale`, `exec`) and count time in engine clocks.
-  A reviewer showed that the proof still passes on an engine edited to run every pinned
-  instruction one clock late, on one whose prescaler counts by two, on one that executes
-  while stopped, and on two with wrong LATE conditions. There is no cover statement in the
-  block. The lock-step tests do catch such engines, so the evidence that the real engine
-  keeps its timing is the lock-step comparison plus the wire-level timing tests, not the
-  proof alone. A promptness property and an independent definition of the chain are needed;
-  they belong in `formal/`, not in `src/`.
-* **The firmware proof** covers one UART frame after reset for two PERIOD values.
+* **What the engine proof covers.** The timing of execution, the bit timer, the prescaler,
+  single step, hold and LATE, for every program. It does not cover what an instruction
+  computes (the ALU, shifts, pins, FIFOs, flags): that rests on lock-step, coverage and
+  mutation testing. The monitor reads the engine's debug outputs to tie its own state to the
+  engine's; the properties about `pc`, the registers and `LATE` do not depend on them.
+* **The firmware proof** covers two UART frames after reset at PERIOD 1 and one frame at
+  PERIOD 2, not all periods and not other firmware.
 * **Asynchronous behaviour.** Simulation and proofs treat pin changes as synchronous. The
   two-flop synchronisers are standard, but metastability, real input timing and reset
   without a clock are outside what was checked.
 * **The host port** has no formal properties. The lock-step model takes the port's bus
   strobes from the RTL, so the port is checked end to end, by the three read tests above and
   by mutants. SCK faster than clk/8 and a sweep of CS/SCK phase are not tested.
-* **Same-clock collisions** between host and engine are covered for FIFOs, flags and PERIOD.
-  A control write on the clock of a `halt`, a clear of LATE on the clock it is set, and a
-  push to a full FIFO on the clock it is popped are specified by the model and never occur
-  in the suite.
+* **Same-clock collisions** between host and engine are covered for FIFOs, flags, PERIOD, a
+  control write on the clock of a `halt`, a clear of LATE on the clock it is set, and a full
+  FIFO pushed and popped together. Others may exist that nobody thought of.
 * **Coverage is narrower than "171 of 171" sounds.** The bins are computed from the golden
   model and the sweep enumerates the same dimensions, so the model closes by construction.
   24 of the 64 shift bins are encodings that behave identically. Operand values, branch
   conditions per source, and host-side behaviour have no bins.
-* **Mutants are hand-written.** 38 by the authors (37 killed, 1 equivalent); of 17 more
-  written by a reviewer, 12 survived the suite as it was then. Three of those are now killed
-  by the new host-port tests; the others are listed above.
-* **Receivers are tested against ideal senders**: integer bit times in step with the chip's
-  clock. Baud-rate error, jitter and slow edges are only in the reviewers' experiments.
+* **Mutants are hand-written.** 54 is a sample, not a measure of all possible bugs: the
+  reviewer's 16 were found by one afternoon of looking, and a second look would find more.
+* **Receivers other than the UART are tested against ideal senders**: integer bit times in
+  step with the chip's clock. Jitter and slow edges are only in the reviewers' experiments.
 * **Wire timing is checked for I2C and the SPI target only**, against minimum times, not
   data set-up and hold. Pads, slew and board capacitance are not modelled.
 * **The golden model, the RTL and the Hardcaml engine are not independent.** The model
@@ -367,8 +392,9 @@ Open, with the reviewer's identifier (details and order of work in `docs/ROADMAP
   the equivalence proof find differences between them; they cannot find a misreading all
   three share. Behaviour the written ISA left open was defined by the model (now listed in
   `docs/isa.md`, "Details").
-* **Results above have no stored logs** except what CI runs: the cocotb suite, the model
-  tests, the Hardcaml equivalence proof and the FPGA build. Lint needs
+* **Logs.** CI keeps the logs of the cocotb suite, the model tests, the proofs, the mutation
+  campaign, the Hardcaml equivalence proof and the FPGA build. Synthesis figures and the
+  gate-level run on the Yosys netlist were produced locally and have no stored log. Lint needs
   `-Wno-DECLFILENAME` on Verilator 5.020 (one warning about a file name), and Verilator
   5.054 adds a warning that the synchronised reset is used both ways.
 

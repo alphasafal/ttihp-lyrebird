@@ -10,7 +10,7 @@ In gate-level simulation the internals are not visible, so only check 1 runs.
 import collections, itertools, os, random
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge
+from cocotb.triggers import FallingEdge, Timer
 
 from lyre.isa import *
 from lyre.isa import OPS, MISC, ALU, SRC, EVT, SACT
@@ -44,7 +44,7 @@ class Env:
         s._fresh(*models)
         d = s.dut
         d.ena.value, d.rst_n.value, d.ui_in.value, d.uio_ext.value = 1, 0, s.pads.ui, 0xFF
-        cocotb.start_soon(Clock(d.clk, 30, unit="ns").start())
+        s.clock = cocotb.start_soon(Clock(d.clk, 30, unit="ns").start())
         cocotb.start_soon(s._loop())
         await s.wait(12)
         return s
@@ -116,11 +116,14 @@ class Env:
         raise AssertionError("timeout waiting for condition")
 
     # --------------------------------------------------- SPI host port
-    async def xfer(s, tx, bits=None):
-        """One SPI frame. bits: deselect after this many bits (an aborted transfer)."""
+    async def xfer(s, tx, bits=None, lead=None, hold=None, gap=None):
+        """One SPI frame. bits: deselect after this many bits (an aborted transfer).
+        lead: clocks from chip select low to the first SCK edge; hold: clocks from the last
+        rising SCK edge to chip select high; gap: clocks chip select stays high afterwards."""
         p, rx = s.pads, []
         p.put(CS, 0)
-        await s.wait(s.half)
+        await s.wait(s.half if lead is None else lead)
+        last = (len(tx) - 1, 0)
         for k, byte in enumerate(tx):
             v = 0
             for i in range(7, -1, -1):
@@ -130,12 +133,13 @@ class Env:
                 await s.wait(s.half)
                 v = v << 1 | (int(s.dut.uo_out.value) >> 3 & 1)
                 p.put(SCK, 1)
-                await s.wait(s.half)
+                await s.wait(hold if hold is not None and (k, i) == last else s.half)
             rx.append(v)
         p.put(SCK, 0)
-        await s.wait(s.half)
+        if hold is None:
+            await s.wait(s.half)
         p.put(CS, 1)
-        await s.wait(s.half)
+        await s.wait(s.half if gap is None else gap)
         return rx
 
     async def wr(s, addr, *words, space=SP_REG):
@@ -280,25 +284,44 @@ async def test_uart(dut):
         assert await env.recv(1, 4) == [0x00, 0xFF, 0x55, 0xAA]
         assert not (await env.rd(R_CTRL))[0] & 0x10, "TX engine missed a deadline"
         dut._log.info(f"uart div={div}: {env.checked} clocks compared with the golden model")
+    for div, err in ((8, -0.015), (8, 0.02), (16, -0.02), (16, 0.02)):  # a sender with its own clock
+        drv = UartDrv(("ui", 3), div, err=err, phase=random.random())
+        await env.restart(drv)
+        await env.load(assemble(FW("uart_rx"))[0])
+        await env.setup(1, 0, div - 1, ins=(UI(3), 0, 0, 0))
+        await env.wait(4 * div)
+        data = rnd(4)
+        drv.send(*data)                                                  # back to back
+        await env.until(lambda: drv.idle)
+        await env.wait(2 * div)
+        assert await env.recv(1, 4) == data, (div, err)
+    drv.send(*range(0x41, 0x47))                                         # six frames, nobody reading
+    await env.until(lambda: drv.idle)
+    await env.wait(2 * div)
+    assert (await env.rd(R_FLAGS))[0] & 0x80, "overrun flag"
+    assert await env.recv(1, 4) == [0x41, 0x42, 0x43, 0x44]
+    drv.send(0x5A)                                                       # still in step
+    assert await env.recv(1, 1) == [0x5A] and await env.pop(1) is None
 
 
 @cocotb.test()
 async def test_spi(dut):
     """SPI controller in all four modes against an independent SPI peripheral."""
     env = await Env(dut).start()
-    for mode in range(4):
+    # (mode, PERIOD, clocks the peripheral takes to answer): the usual case, then the limits
+    for mode, period, delay in [(m, 3, 0) for m in range(4)] + [(0, 1, 0), (2, 1, 0), (0, 2, 1), (2, 2, 1), (1, 2, 0), (3, 3, 1)]:
         data, reply = rnd(4), rnd(4)
-        tgt = SpiTarget(cs=("uio", 0), sck=("uio", 3), mosi=("uio", 1), miso=("uio", 2), mode=mode, reply=list(reply))
+        tgt = SpiTarget(cs=("uio", 0), sck=("uio", 3), mosi=("uio", 1), miso=("uio", 2), mode=mode, reply=list(reply), delay=delay)
         await env.restart(tgt)
         await env.load(assemble(FW("spi_cpha%d" % (mode & 1)))[0])
-        await env.setup(2, 0, 3, ins=(UIO(2), 0, 0, 0), oinit=4 | (mode >> 1) << 1, pins={8: 2, 9: 0, 11: 1})
+        await env.setup(2, 0, period, ins=(UIO(2), 0, 0, 0), oinit=4 | (mode >> 1) << 1, pins={8: 2, 9: 0, 11: 1})
         await env.push(2, len(data))
         got = []
         for x in data:
             await env.push(2, x)
             got += await env.recv(2, 1)
         await env.wait(40)
-        assert tgt.rx == data and got == reply and tgt.frames == 1, (mode, tgt.rx, data, got, reply)
+        assert tgt.rx == data and got == reply and tgt.frames == 1, (mode, period, delay, tgt.rx, data, got, reply)
 
 
 START, NODATA, READ, NAK, STOP = 1, 2, 4, 8, 16
@@ -422,6 +445,16 @@ async def test_i2c_target(dut):
     ctl.start(); ctl.write(0x42 << 1); ctl.write(0x99); ctl.stop()  # and the bus still works
     await env.until(lambda: ctl.idle)
     assert ctl.acks[11:] == [True, True] and await env.recv(1, 1) == [0x99]
+    await env.push(1, 0x11)                                         # a controller that ACKs its
+    ctl.start(); ctl.write(0x42 << 1 | 1); ctl.read(); ctl.stop()   # last byte and then stops
+    await env.until(lambda: ctl.idle)
+    await env.push(1, 0x00)
+    ctl.start(); ctl.write(0x20 << 1); ctl.write(0xF0); ctl.stop()  # not for us: stay off the bus
+    ctl.start(); ctl.write(0x42 << 1 | 1); ctl.read(); ctl.read()   # a read cut short by ...
+    ctl.start(); ctl.write(0x42 << 1); ctl.write(0x77); ctl.stop()  # ... a repeated START
+    await env.until(lambda: ctl.idle)
+    assert ctl.acks[13:] == [True, False, False, True, True, True], ctl.acks[13:]
+    assert ctl.got[2:] == [0x11, 0x00, 0xFF] and await env.recv(1, 1) == [0x77]
 
 
 @cocotb.test()
@@ -647,6 +680,108 @@ def sweep_program(groups, n):
 
 
 @cocotb.test()
+async def test_corner_values_and_collisions(dut):
+    """Situations that random traffic almost never produces. Each one let a planted bug through
+    the suite before this test existed (docs/verification.md, review round 3)."""
+    env = await Env(dut).start()
+    # 1. Compare operands that tell the right circuit from a nearly right one: cmpi looks at
+    #    all 16 bits, cmplt is unsigned.
+    await env.load(assemble("ldw r0, 0x0134\n cmpi r0, 0x34\n jc bad\n ldw r1, 0x8000\n ldi r2, 1\n"
+                            " cmplt r2, r1\n jnc bad\n cmplt r1, r2\n jc bad\n ldi r3, 0xA5\n push r3\n halt\n"
+                            "bad: ldi r3, 0xEE\n push r3\n halt")[0])
+    await env.setup(0, 0, 0)
+    assert await env.recv(0, 1) == [0xA5]
+
+    # 2. The host clears LATE on the clock the engine sets it again: set wins. The engine is
+    #    late every 5 clocks; the host's writes are spaced to land on each of the 5 in turn.
+    await env.restart()
+    await env.load(assemble("top: @ nop\n nop\n nop\n nop\n jmp top")[0])
+    await env.setup(0, 0, 1)
+    n0 = env.n; await env.wr(R_CTRL, 9); frame = env.n - n0   # clocks one register write takes
+    for _ in range(12):
+        await env.wait((1 - frame) % 5)
+        await env.wr(R_CTRL, 9)                              # run + clear LATE
+    assert (await env.rd(R_CTRL))[0] & 0x10
+
+    # 3. halt and a host control write on the same clock: the write wins. The engine halts
+    #    PERIOD + 1 clocks after it is started; two writes follow each other `frame` apart.
+    await env.restart()
+    await env.load(assemble("top: ldi r1, 0\n tld r1\n @ nop\n @ halt\n jmp top")[0])
+    await env.setup(0, 0, 8)
+    await env.wait(40)
+    for period in range(frame - 12, frame + 3):
+        await env.wr(R_PERIOD, period)
+        await env.wr(R_CTRL, 1)
+        await env.wr(R_CTRL, 1)
+        await env.wait(2 * frame + 16)
+        assert not (await env.rd(R_CTRL))[0] & 1             # halted again either way
+
+    # 4. A full FIFO that is popped does not take a push on that clock (engine to host):
+    #    the engine tries on 15 clocks of 16 while the host pops.
+    await env.restart()
+    await env.load(assemble("ldi r0, 0x3C\ntop:" + " push r0, nb\n" * 15 + " jmp top")[0])
+    await env.setup(0, 0, 0)
+    for i in range(6):
+        await env.wait(i)
+        assert await env.pop(0) == 0x3C
+    #    ... and host to engine: the host pushes a byte every 16 SCK periods in one long frame,
+    #    the engine pulls every 257 clocks, so its pull slides across every phase of a push.
+    await env.restart()
+    await env.load(assemble("top: @ pull r0, nb\n jmp top")[0])
+    await env.setup(1, 0, 256)
+    await env.push(1, *[k & 255 for k in range(16 * env.half * 2 + 40)])
+
+    # 5. A single step requested by the write that releases reset is not kept.
+    for presc in (0, 5):
+        await env.restart()
+        await env.load(assemble("top: addi r0, 1\n jmp top")[0])
+        await env.wr(0x20 | R_PRESC, presc)
+        await env.wr(0x20 | R_CTRL, 2)
+        await env.wr(0x20 | R_CTRL, 4)
+        await env.wait(20)
+        assert (await env.rd(0x20 | R_CTRL))[0] >> 8 == 0 and (await env.rd(0x20 | R_R0))[0] == 0
+
+
+@cocotb.test()
+async def test_reset_without_clock(dut):
+    """Reset must reach the pins at once, clock or no clock (the release is synchronised)."""
+    env = await Env(dut).start()
+    await env.load(assemble("drv 0\n set 0\n halt")[0])
+    await env.setup(0, 0, 0, pins={8: 0, 4: 0})
+    await env.wait(10)
+    assert int(dut.uio_oe.value) & 1 and int(dut.uo_out.value) & 16
+    env.clock.cancel()                                       # the clock stops ...
+    await Timer(100, unit="ns")
+    dut.rst_n.value = 0                                      # ... and reset is asserted
+    await Timer(20, unit="ns")
+    assert int(dut.uio_oe.value) == 0 and not int(dut.uo_out.value) & 16
+
+
+@cocotb.test()
+async def test_host_frame_timing(dut):
+    """The documented minimums of a host frame, all at once and in every combination with
+    longer times: chip select low 2 clocks before the first SCK edge, low for 2 clocks after
+    the last rising SCK edge, and high for 3 clocks between frames."""
+    env = await Env(dut).start()
+    await env.load(assemble("ldi r0, 0x5A\npush r0\nldi r0, 0xA5\npush r0\nhalt")[0])
+    await env.setup(0, 0, 0)
+    for lead, hold, gap in itertools.product((2, 3, 6), (2, 3, 6), (3, 4, 7)):
+        v = random.randrange(1 << 16)
+        t = dict(lead=lead, hold=hold, gap=gap)
+        await env.xfer([0x80 | SP_REG, 0x30 | R_PERIOD, v >> 8, v & 255], **t)
+        await env.xfer([0x80 | SP_REG, 0x20 | R_PERIOD, ~v >> 8 & 255, ~v & 255], **t)   # two frames in a row stay two frames
+        r = await env.xfer([SP_REG, 0x30 | R_PERIOD, 0, 0], **t)
+        assert r[2] << 8 | r[3] == v, t
+    for t in (dict(lead=2, hold=2, gap=3), dict(lead=6, hold=6, gap=7)):                  # a FIFO byte is popped once
+        await env.restart()
+        await env.load(assemble("ldi r0, 0x5A\npush r0\nldi r0, 0xA5\npush r0\nhalt")[0])
+        await env.setup(0, 0, 0)
+        await env.wait(12)
+        got = [(await env.xfer([SP_REG, R_FIFO, 0, 0], **t))[2:] for _ in range(3)]
+        assert got == [[0x80, 0x5A], [0x80, 0xA5], [0, 0]], (t, got)
+
+
+@cocotb.test()
 async def test_fifo_read_burst(dut):
     """One read frame, five words from a FIFO that holds three bytes."""
     env = await Env(dut).start()
@@ -668,6 +803,7 @@ async def test_readback_all(dut):
                             "dirm 15, 5\noutm 15, 3\npull r2\nhalt")[0])
     await env.setup(1, 0, 0x4321, ins=(3, 3, 3, 3), od=0, oinit=9)
     await env.push(1, 0x77, 0x88, 0x99, 0xAA, 0xBB)
+    env.pads.put(("uio", 5), 0); env.pads.put(("ui", 6), 1)   # so PINS is not all ones or all zeros
     await env.wait(40)
     bad = []
     for a in list(range(0x10, 0x1E)) + [0x40 + k for k in range(16)] + [R_FLAGS, R_ID, R_PINS]:
@@ -686,12 +822,62 @@ async def test_miso_is_reserved(dut):
     assert await env.rd(R_ID) == [ID]
 
 
+class Noise:
+    """Random levels on the free input pins and the uio pads, each held for a random time."""
+    def __init__(s, seed):
+        s.r, s.left = random.Random(seed), {}
+    def step(s, p):
+        for pin in [("ui", k) for k in range(3, 8)] + [("uio", k) for k in range(8)]:
+            if s.left.get(pin, 0) == 0:
+                p.put(pin, s.r.getrandbits(1)); s.left[pin] = s.r.choice((1, 2, 5, 11, 23, 70))
+            s.left[pin] -= 1
+
+
+AFTER_FREEZE = {   # program: [(engine, entry label or 0, PERIOD, setup arguments)], as in after_freeze/test_*.py
+    "usb_tx": [(0, 0, 21, dict(pins={8: 0, 9: 1}))],
+    "usb_rx": [(0, "rx", 21, dict(ins=(UIO(0), UIO(1), FLAG(7), 0))), (1, "crc", 0, dict(ins=(FLAG(0), FLAG(1), FLAG(2), 0))),
+               (2, "ack", 21, dict(ins=(FLAG(3), UIO(0), FLAG(4), 0), pins={8: 0, 9: 1}))],
+    "can_tx": [(0, 0, 21, dict(ins=(UIO(3), 0, 0, 0), od=1, oinit=1, pins={11: 0}))],
+    "dht22": [(0, 0, 100, dict(ins=(UIO(2), 0, 0, 0), od=1, oinit=1, presc=3, pins={10: 0}))],
+    "lin_slave": [(0, 0, 100, dict(ins=(UI(3), 0, 0, 0)))],
+    "jtag": [(0, 0, 5, dict(ins=(UI(4), 0, 0, 0), pins={0: 0, 1: 1, 2: 2}))],
+    "i2s_tx": [(0, 0, 10, dict(pins={0: 0, 1: 1, 2: 2}))],
+    "par8080": [(0, "lo", 0, dict(ins=(FLAG(2), 0, 0, 0), pins={8: 0, 9: 1, 10: 2, 11: 3})),
+                (1, "hi", 0, dict(ins=(FLAG(2), 0, 0, 0), pins={12: 0, 13: 1, 14: 2, 15: 3})),
+                (2, "st", 0, dict(ins=(FLAG(0), FLAG(1), 0, 0), oinit=2, pins={1: 0, 0: 1}))],
+    "manch_fast": [(0, 0, 1, dict(pins={6: 0}))],
+}
+
+@cocotb.test()
+async def test_after_freeze_programs_lockstep(dut):
+    """Every program of after_freeze/ on the RTL, with random pins and random FIFO traffic, the
+    golden model in lock-step. The protocol checks for these programs run on the model
+    (after_freeze/test_*.py); this shows the RTL does what the model does on the same code."""
+    env = await Env(dut).start()
+    if env.core is None:
+        return                                               # gate level: no model to compare with
+    for k, (name, engines) in enumerate(AFTER_FREEZE.items()):
+        image, labels = assemble((Path(__file__).resolve().parent.parent / "after_freeze" / (name + ".s")).read_text())
+        await env.restart(Noise(k))
+        await env.load(image)
+        before = env.checked
+        for e, entry, period, kw in engines:
+            await env.setup(e, labels[entry] if isinstance(entry, str) else entry, period, **kw)
+        for _ in range(24):
+            e = random.choice(engines)[0]
+            await env.push(e, random.randrange(256))
+            if random.random() < 0.5:
+                await env.pop(e)
+        dut._log.info(f"{name}: {len(image)} words, {env.checked - before} clocks compared")
+
+
 @cocotb.test()
 async def test_random_programs_lockstep(dut):
     """Constrained-random programs on all four engines with random pins and random host FIFO
     traffic. Nothing is checked here except that RTL and golden model never diverge."""
     seed = int(os.environ.get("LYRE_SEED", "1"))
     rounds = int(os.environ.get("LYRE_ROUNDS", "6"))
+    dut._log.info(f"random test: LYRE_SEED={seed} LYRE_ROUNDS={rounds}")
     env = await Env(dut).start()
     assert env.core is not None or os.environ.get("GATES") == "yes", "lock-step is off: instance 'core' not found"
     if env.core is None:

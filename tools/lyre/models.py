@@ -63,29 +63,36 @@ class UartMon:
 
 
 class UartDrv:
-    """Sends 8N1 frames into a chip input."""
-    def __init__(s, pin, div, gap=0):
-        s.pin, s.div, s.gap, s.queue, s.bits = pin, div, gap, [], []
+    """Sends 8N1 frames into a chip input. `div` clocks per bit, `gap` idle clocks after each
+    frame. `err` makes the sender's bit time div * (1 + err), so its bits are not in step with
+    the chip's clock; `phase` (0..1 clock) moves where the first edge falls."""
+    def __init__(s, pin, div, gap=0, err=0.0, phase=0.0):
+        s.pin, s.bit, s.gap, s.phase, s.edges, s.t, s.end = pin, div * (1 + err), gap, phase, [], 0, 0.0
 
     def send(s, *data, bad_stop=False):
+        t = max(s.end, s.t + s.phase)
         for b in data:
-            frame = [0] + [b >> k & 1 for k in range(8)] + [0 if bad_stop else 1]
-            s.queue.append([x for bit in frame for x in [bit] * s.div] + [1] * s.gap)
+            for i, v in enumerate([0] + [b >> k & 1 for k in range(8)] + [0 if bad_stop else 1, 1]):
+                s.edges.append((t + i * s.bit, v))
+            t += 10 * s.bit + s.gap
+        s.end = t
 
     def step(s, p):
-        if not s.bits and s.queue:
-            s.bits = s.queue.pop(0)
-        p.put(s.pin, s.bits.pop(0) if s.bits else 1)
+        while len(s.edges) > 1 and s.edges[1][0] <= s.t:
+            s.edges.pop(0)
+        p.put(s.pin, s.edges[0][1] if s.edges and s.edges[0][0] <= s.t else 1)
+        s.t += 1
 
     @property
     def idle(s):
-        return not s.bits and not s.queue
+        return s.t >= s.end
 
 
 class SpiTarget:
     """SPI peripheral, any mode, MSB first. Replies with bytes from `reply` (then 0xFF)."""
-    def __init__(s, cs, sck, mosi, miso, mode=0, reply=()):
+    def __init__(s, cs, sck, mosi, miso, mode=0, reply=(), delay=0):
         s.cs, s.sck, s.mosi, s.miso = cs, sck, mosi, miso
+        s.delay, s.q, s.t = delay, [], 0                 # MISO changes `delay` clocks after its cause
         s.cpol, s.cpha = mode >> 1, mode & 1
         s.reply, s.rx, s.frames = list(reply), [], 0
         s.pcs, s.psck = 1, s.cpol
@@ -99,7 +106,7 @@ class SpiTarget:
             s.frames += 1
             s._next()
             if not s.cpha:
-                p.put(s.miso, s.out >> 7)
+                s.q.append((s.t + s.delay, s.out >> 7))
         elif not cs and sck != s.psck:
             leading = sck != s.cpol
             if leading != bool(s.cpha):               # sampling edge
@@ -110,9 +117,12 @@ class SpiTarget:
             else:                                     # shifting edge
                 if s.n == 8:
                     s._next()
-                p.put(s.miso, s.out >> (7 - s.n) & 1)
+                s.q.append((s.t + s.delay, s.out >> (7 - s.n) & 1))
         if cs:
-            p.put(s.miso, 1)
+            s.q.append((s.t + s.delay, 1))
+        while s.q and s.q[0][0] <= s.t:
+            p.put(s.miso, s.q.pop(0)[1])
+        s.t += 1
         s.pcs, s.psck = cs, sck
 
 

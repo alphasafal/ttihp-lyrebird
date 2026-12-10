@@ -6,8 +6,11 @@ was given the documents and the tools but no help from the authors (who the revi
 `docs/verification.md`, "AI usage"). It is evidence for one
 question: how far does the chip stretch to protocols it was not designed around?
 
-All of it runs on the golden model (`tools/lyre/sim.py`), which matches the RTL clock for
-clock in the main test suite. None of it has been run on the RTL or on hardware yet.
+The protocol checks run on the golden model (`tools/lyre/sim.py`): `python3 after_freeze/check.py`
+runs every script, requires the nominal results and writes `results.txt`; CI runs it. On the
+RTL, `test_after_freeze_programs_lockstep` runs each program with random pins and FIFO
+traffic and compares the RTL with the model on every clock (about 118,000 clocks). None of
+it has run on hardware.
 
 | Program | Words | Engines | What it does | Measured limit |
 |---|---|---|---|---|

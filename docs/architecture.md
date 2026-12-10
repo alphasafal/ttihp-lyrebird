@@ -209,7 +209,7 @@ will give the real figures.
 ## Known limits (today)
 
 * 128 instructions shared by four engines. Enough for UART TX + UART RX + SPI + I2C at once
-  (93 words); not enough for a full USB device stack. Latches or an SRAM macro are the next
+  (100 words); not enough for a full USB device stack. Latches or an SRAM macro are the next
   step. The layout is at 48% utilisation, and the program memory is about 60% of the logic.
 * No data memory instruction yet, so tables and packet buffers must come through the FIFOs.
 * The host FIFOs are 4 bytes deep and the host port tops out near clk/16 bit/s of payload, so
@@ -217,14 +217,21 @@ will give the real figures.
 * Edges shorter than one engine clock, or that occur while the engine runs other
   instructions, are not seen. While an engine is stopped its edge history is frozen, so a
   pin that changed in the meantime looks like an edge to the first `wait` after restart.
-* SPI reads are limited to SCK = clk/6 by the synchroniser round trip; writes reach clk/4.
+* SPI: SCK reaches clk/4. For reads, the path from the SCK pad through the peripheral to the
+  MISO pad must take less than PERIOD clocks in modes 0 and 2 and PERIOD - 1 in modes 1 and 3
+  (the firmware samples as late as the two-clock synchroniser allows). On a real board that
+  usually means clk/6 or slower.
+* The UART receiver needs PERIOD >= 4 (5 clocks per bit).
 * The clock is limited by the single-cycle loop "read program memory, execute, choose the next
   pc". Fetching both successors a clock early cut that path by 40% but doubled the memory's
   read ports, and the second layout run could not route it (116% routing demand). See
   `docs/verification.md`, "Layout runs".
 * The host port expects well-formed frames; SCK at clk/8 is the fastest tested, so leave margin
-  on real hardware. Keep CS low for at least two chip clocks after the last SCK edge and high
-  for at least four between frames; a write whose CS rises with the last SCK edge is lost.
+  on real hardware. Minimum frame timing, in
+  chip clocks at the chip's pins: CS low 2 clocks before the first SCK edge, low for 2 clocks
+  after the last rising SCK edge, high for 3 clocks between frames (`test_host_frame_timing`
+  runs every combination). A host that is not synchronous to the chip clock should add a
+  clock to each. A write whose CS rises with the last SCK edge is lost.
 * The host path has no flow control and no error flag: a byte written to a full FIFO, or to
   an engine held in reset, is dropped silently, and a read from an empty FIFO returns 0 with
   bit 15 clear. Poll `FSTAT` and keep streams to what the FIFO holds.

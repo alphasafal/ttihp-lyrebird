@@ -11,7 +11,7 @@ import os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-E, F, U, T, H = "lyre_engine.v", "lyre_fifo.v", "lyre_unit.v", "lyre_top.v", "lyre_host.v"
+E, F, U, T, H, P = "lyre_engine.v", "lyre_fifo.v", "lyre_unit.v", "lyre_top.v", "lyre_host.v", "project.v"
 MUTANTS = [
     (E, "taken = a != 16'd1;", "taken = a != 16'd0;", "djnz loops once too often"),
     (E, "a + {{8{ir[7]}}, ir[7:0]}", "a + {8'd0, ir[7:0]}", "addi does not sign-extend"),
@@ -52,6 +52,25 @@ MUTANTS = [
     (H, "assign pop    = commit & vld & space;", "assign pop    = commit & space;", "pop of an empty fifo"),
     (H, "if (~space) addr <= addr + 8'd1;", "addr <= addr + 8'd1;", "register address auto-increments"),
     (H, "wire commit = rise & data & ~wmode & last16;", "wire commit = rise & data & ~wmode & (bc == 4'd0);", "fifo popped before the word is read"),
+    # planted by a reviewer (review round 3); all of them passed the suite as it was then
+    (E, "c_n = a == {8'd0, ir[7:0]};", "c_n = a[7:0] == ir[7:0];", "cmpi compares the low byte only"),
+    (E, "4'd12: c_n = a < b;", "4'd12: c_n = $signed(a) < $signed(b);", "cmplt is signed"),
+    (E, "if (sync & stale & chain) late <= 1'b1;", "if (sync & stale & chain & ~clr_late) late <= 1'b1;", "clearing LATE beats setting it"),
+    (U, "run <= wd[0];", "run <= wd[0] & ~halt;", "halt beats a control write on the same clock"),
+    (F, "wire do_push = push & nf;", "wire do_push = push & (nf | pop);", "a full fifo that is popped also takes a push"),
+    (E, "prev <= src; stale <= 1'b0; chain <= 1'b0; late <= 1'b0; cnt <= 8'd0; step_pend <= 1'b0;",
+        "prev <= src; stale <= 1'b0; chain <= 1'b0; late <= 1'b0; cnt <= 8'd0; step_pend <= step;", "a step requested in reset is kept"),
+    (T, "always @(posedge clk or negedge rst_n)\n    if (!rst_n) rst_s", "always @(posedge clk)\n    if (!rst_n) rst_s", "reset needs a clock"),
+    (U, "rd = {pc8, 2'd0, c, late, 2'd0, erst, run};", "rd = {pc8, 2'd0, 1'b0, late, 2'd0, erst, run};", "CTRL read-back loses C"),
+    (U, "rd = {9'd0, rx_n, 1'b0, tx_n};", "rd = {9'd0, rx_n, 2'd0, tx_n[1:0]};", "FSTAT: a full TX fifo reads as empty"),
+    (U, "4'd12: rd = t;", "4'd12: rd = p;", "T reads back PERIOD"),
+    (U, "rd = {4'd0, in, oe, out};", "rd = {4'd0, in, out, oe};", "IO read-back: outputs and directions swapped"),
+    (T, "h_rdata = {uio_s, ui_s};", "h_rdata = {8'hFF, ui_s};", "PINS does not read uio"),
+    (T, "assign uo_out[k] = miso;", "assign uo_out[k] = mo[0] ? vo : miso;", "the pin map can take MISO"),
+    (H, "              ld <= ~wmode;", "              ld <= ~wmode & ~space;", "a register read burst repeats the first word"),
+    (P, "lyre_top core (", "lyre_top core0 (", "instance renamed: lock-step would be off"),
+    (T, "(ui_s[2:0])", "(ui_s1[2:0])", "host port taps the first synchroniser stage",
+     "not observable: the simulation has no metastability; checked by reading the source"),
 ]
 
 def run(src, env=None):

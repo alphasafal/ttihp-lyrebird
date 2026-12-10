@@ -77,8 +77,8 @@ open are listed in the same file and in `docs/ROADMAP.md`.
 | Protocols shipped | UART, SPI, I2C, 1-Wire, WS2812, PS/2 keyboard receive and a Manchester line code, with SPI and I2C in both roles: 12 programs, plus a CRC-16 and a pin-turnaround example; see the table below. All in simulation |
 | Written after the hardware was frozen | 11 more programs by a reviewer who was given the documents and not the authors' help (who the reviewers are: `docs/verification.md`, "AI usage"), on the golden model: low-speed USB bit layer (transmit, and receive with clock recovery, CRC16 check and ACK on chip), CAN transmit with arbitration, LIN with automatic baud rate, JTAG, DHT22, I2S, an 8-bit parallel bus; see `after_freeze/` |
 | Not done | No stretch goal is complete. A full USB device does not fit (128 words, 4-byte FIFOs); 10 Mbit/s Ethernet is out of reach at 33 MHz. Nothing has run on hardware. See "Limits" |
-| Four at once | four engines on four different programs: UART TX + UART RX + SPI controller + I2C controller in 93 of 128 words; WS2812 + 1-Wire + SPI target + PS/2 in 85 |
-| Tests | 17 RTL tests and 19 model tests pass; RTL and golden model compared on every clock (about 900,000 per run); 171/171 coverage bins; 37 of 38 planted bugs caught and the other one has no observable effect; the timer rule proved for all programs; I2C wire timing checked against the specification; the engine translated to Hardcaml and proved to be the same circuit. What these do not cover is listed in `docs/verification.md` |
+| Four at once | four engines on four different programs: UART TX + UART RX + SPI controller + I2C controller in 100 of 128 words; WS2812 + 1-Wire + SPI target + PS/2 in 85 |
+| Tests | 21 RTL tests and 22 model tests pass; RTL and golden model compared on every clock (about 1.2 million per run); 171/171 coverage bins; 54 planted bugs in the mutation list, 16 of them from a reviewer (results: `docs/verification.md`); the timer rule proved for all programs; I2C wire timing checked against the specification; the engine translated to Hardcaml and proved to be the same circuit. What these do not cover is listed in `docs/verification.md` |
 | On an FPGA | builds for a Tang Nano 20K (45% of its logic, timing met at 27 MHz) with a guide for first demos; not yet run on a board |
 | Size | 16,600 cells, 3,273 flip-flops, 0.40 mm2 of cells (Yosys estimate) = 33% of the 8x4 tile; 48.2% utilisation after layout and hold repair (run 7) |
 | Speed | 33 MHz target, met at every corner after layout (run 7). The post-layout maximum is 47.5 MHz at the slow corner (1.08 V, 125 C) and 75 MHz at the typical corner (1.2 V, 25 C) |
@@ -93,11 +93,11 @@ simulation (golden model and RTL); none has been tried with a real device yet. R
 | Program | Role | Words | Tested |
 |---|---|---|---|
 | `fw/uart_tx.s` | UART transmitter, 8N1 | 8 | every bit exact to the clock, from 200,000 clocks per bit (165 baud at 33 MHz) to 2 (clk/2) |
-| `fw/uart_rx.s` | UART receiver, 8N1 | 10 | start-bit re-phasing, framing errors dropped; back-to-back frames from 8 clocks per bit (4.1 Mbaud), with one idle bit between frames from 4 |
-| `fw/spi_cpha0.s`, `fw/spi_cpha1.s` | SPI controller, modes 0-3 | 13, 12 | SCK up to clk/4 (writes), clk/6 (reads) |
+| `fw/uart_rx.s` | UART receiver, 8N1 | 16 | samples mid-bit; framing errors dropped; an overrun drops the byte and sets flag 7. Takes a sender 2% fast or slow from 16 clocks per bit (2 Mbaud), 1.5% fast at 8 (4.1 Mbaud), back to back; from 5 clocks per bit with an idle bit between frames |
+| `fw/spi_cpha0.s`, `fw/spi_cpha1.s` | SPI controller, modes 0-3 | 14, 12 | SCK up to clk/4. For reads the path SCK pad, peripheral, MISO pad must take less than PERIOD clocks in modes 0 and 2 (30 ns at clk/4, 60 ns at clk/6) and PERIOD - 1 in modes 1 and 3 |
 | `fw/spi_target.s` | SPI target (peripheral), mode 0 | 20 | SCK half period down to 8 clocks (2 MHz); MISO changes only while SCK is low |
 | `fw/i2c_ctrl.s` | I2C controller | 62 | Standard mode (98 kHz) and Fast mode (359 kHz) with every START, STOP, SCL low and SCL high interval measured against the specification minimums, also with clock stretching; repeated start, NAK |
-| `fw/i2c_target.s` | I2C target (peripheral), 7-bit address | 49 | ignores other addresses; repeated start; NAKs a byte when its FIFO is full; to 400 kHz |
+| `fw/i2c_target.s` | I2C target (peripheral), 7-bit address | 55 | ignores other addresses; sees START and STOP in both directions; NAKs a byte when its FIFO is full; to 400 kHz |
 | `fw/onewire.s` | 1-Wire controller | 34 | reset/presence, write and read slots, empty bus |
 | `fw/ws2812.s` | WS2812 / NeoPixel LED driver | 8 | pulse widths decoded, every bit exactly 3 ticks; PERIOD 13 (0.42 / 0.85 us high) fits the original WS2812B; newer parts such as the WS2812B-V5 want a 0 pulse under 0.38 us and a reset pause over 280 us, e.g. PERIOD 10 (0.33 / 0.67 us); check the part's datasheet |
 | `fw/ps2_rx.s` | PS/2 keyboard receiver (device to host only) | 23 | parity and framing errors dropped |
@@ -117,9 +117,9 @@ simulation (golden model and RTL); none has been tried with a real device yet. R
 * **Rates**: periods are whole clocks (2 Mbaud is 3% off at 33 MHz). Outputs toggle at up to
   clk/2; anything read back is limited to about clk/6. Inputs pass a two-clock synchroniser
   and edges are seen only while an engine waits for them.
-* **Receivers** are tested with ideal senders. Measured with a sender of slightly wrong rate,
-  the UART receiver needs 16 clocks per bit or more (33 for back-to-back frames) to accept
-  the usual +/-2%.
+* **Receivers**: the UART receiver is tested with a sender that is off frequency (figures
+  in the protocol table). The other receivers (SPI target, I2C target, PS/2, 1-Wire) are tested with ideal
+  senders only.
 * **Stretch goals**: low-speed USB works at the bit layer on the model (above); a device that
   enumerates does not fit. 10BASE-T cannot be generated or received.
 * **Evidence**: everything here is simulation. The device models were written by the same

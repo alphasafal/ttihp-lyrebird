@@ -206,8 +206,13 @@ def _breaks(w):
     return (op == OP["WAIT"] or (op == OP["FIFO"] and not w & 1)
             or (op == OP["MISC"] and (w >> 8 & 7) in (2, 3)))
 
-def min_period(words, base=0):
+def _fifo_blocks(w):
+    return w >> 11 & 15 == OP["FIFO"] and not w & 1
+
+def min_period(words, base=0, through_fifo=False):
     """A PERIOD at which every '@' instruction of a chain is reached before its tick.
+    With through_fifo, a blocking pull/push counts as one ordinary instruction: the bound then
+    says what keeps the bit grid across it when the FIFO is ready (LATE does not watch that).
 
     Between two consecutive '@' instructions there may be at most P free-running instructions.
     This is a safe bound, not always the exact minimum. Returns (P, addr_of_worst_@); P is None
@@ -221,7 +226,7 @@ def min_period(words, base=0):
         if not 0 <= j - base < n: return -1
         w = words[j - base]
         if w >> 15: return 0
-        if _breaks(w) or not _succ(j, w): return -1
+        if (_breaks(w) and not (through_fifo and _fifo_blocks(w))) or not _succ(j, w): return -1
         if j in stack: return INF
         if j not in memo:
             sub = [cost(k, stack | {j}) for k in _succ(j, w)]
@@ -233,6 +238,41 @@ def min_period(words, base=0):
             c = max((cost(k, frozenset()) for k in _succ(base + i, w)), default=-1)
             if c > worst: worst, at = c, base + i
     return (None if worst == INF else worst), at
+
+def unchecked(words, base=0):
+    """What the deadline bound and the LATE flag do not cover, as a list of sentences.
+
+    * a program with no '@' at all;
+    * a blocking pull/push between two '@': the chain ends there, so the grid across it is
+      kept only if the FIFO is ready and PERIOD is at least the bound given;
+    * a wait with a timer event (`tick`) followed by an '@': when the wait ends on the tick,
+      that '@' runs after the instructions in between, not on the tick, and reloads the timer
+      there, so the spacing is PERIOD + 1 plus those instructions."""
+    notes, n = [], len(words)
+    if not any(w >> 15 for w in words):
+        return ["no '@' instruction: nothing in this program is timed by the bit clock"]
+    plain, across = min_period(words, base)[0], min_period(words, base, True)
+    if across[0] != plain:
+        fifos = [base + i for i, w in enumerate(words) if _fifo_blocks(w)]
+        notes.append(f"a blocking pull/push (at {', '.join(map(str, fifos))}) sits between '@' instructions: the bit grid "
+                     + ("cannot be bounded across it" if across[0] is None else
+                        f"continues across it only if the FIFO is ready and PERIOD >= {across[0]}")
+                     + "; LATE does not report a slip there")
+    def gap(j, seen):
+        """Fewest instructions from j to the next '@' (None: none follows)."""
+        if not 0 <= j - base < n or j in seen: return None
+        w = words[j - base]
+        if w >> 15: return 0
+        sub = [g for k in _succ(j, w) if (g := gap(k, seen | {j})) is not None]
+        return min(sub) + 1 if sub else None
+    for i, w in enumerate(words):
+        if w >> 11 & 15 == OP["WAIT"] and 4 in (w >> 7 & 7, w >> 2 & 7):
+            g = [x for k in _succ(base + i, w) if (x := gap(k, frozenset())) is not None]
+            if g and min(g) + (w >> 15) > 0:
+                notes.append(f"the wait at {base + i} can end on the tick; the next '@' then runs {min(g)} instruction"
+                             f"{'s' * (min(g) != 1)} after the tick and restarts the timer there: spacing PERIOD + 1 + {min(g)},"
+                             " to be counted by hand")
+    return notes
 
 def pinned_blocking(words, base=0):
     """Addresses of '@' instructions that also wait for the outside world (wait, blocking

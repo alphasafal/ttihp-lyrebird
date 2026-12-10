@@ -24,17 +24,21 @@ LYRE_SEED=7 LYRE_ROUNDS=20 COCOTB_TEST_FILTER=test_random make -B   # another se
 |---|---|
 | `test_host_port` | ID, register and program-memory read-back, read-back while engine 0 runs |
 | `test_host_port_corner_cases` | a single step falling due during a program read-back; FIFO reads abandoned part-way |
-| `test_uart` | TX and RX at 115200 baud and at clk/16, exact bit timing, framing error, back-to-back frames |
+| `test_uart` | TX and RX at 115200 baud and at clk/16, exact bit timing, framing error, back-to-back frames, a sender 2% off frequency, overrun |
 | `test_spi` | SPI controller, modes 0-3, against an SPI peripheral model |
 | `test_i2c` | write, repeated start, read, NAK, clock stretching, absent device; every interval on the wires within the Fast-mode minimums |
 | `test_all_protocols_at_once` | UART TX + UART RX + SPI + I2C on four engines concurrently |
 | `test_four_more_protocols` | WS2812 + 1-Wire + SPI target + PS/2 on four engines concurrently; SPI target MISO stable while SCK is high |
-| `test_i2c_target` | the chip as an I2C peripheral for an independent controller model; NAK when its FIFO is full, and recovery |
+| `test_i2c_target` | the chip as an I2C peripheral for an independent controller model; NAK when its FIFO is full, and recovery; STOP and repeated START while it transmits |
 | `test_manchester_clock_recovery` | Manchester out, and in from a transmitter 7% off frequency |
 | `test_deadline_monitor_and_debug` | LATE flag against the assembler's bound; single step; halt |
 | `test_pin_turnaround` | one bidirectional pin driven, released and driven again |
 | `test_host_races` | host and engines touching FIFOs, flags and PERIOD on the same clock |
 | `test_two_line_receiver` | a two-line pulse receiver (`fw/two_line_rx.s`), written after the hardware freeze |
+| `test_corner_values_and_collisions` | compare operands, host and engine on the same clock (LATE, halt, a full FIFO), a step requested in reset: each once hid a planted bug |
+| `test_reset_without_clock` | reset reaches the pins with the clock stopped |
+| `test_after_freeze_programs_lockstep` | every program of `after_freeze/` on the RTL with random pins and FIFO traffic |
+| `test_host_frame_timing` | host frames at the documented minimum chip-select and SCK times |
 | `test_fifo_read_burst` | several FIFO words in one read frame, including past empty |
 | `test_readback_all` | every readable register against the golden model |
 | `test_miso_is_reserved` | the pin map cannot take the host port's MISO |

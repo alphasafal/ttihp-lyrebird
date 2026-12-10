@@ -11,25 +11,20 @@ In the order they matter.
 1. **Run it on a board.** Tang Nano 20K with a Pico as host (`fpga/README.md`), a logic
    analyser on the pins, and captures of UART, SPI, I2C and WS2812 decoded by sigrok. Until
    then every result is simulation.
-2. **Firmware fixes already validated on the model** by the protocol reviewer:
-   P-01 I2C target reacts to START and STOP while transmitting (55 words);
-   P-02 UART receiver measures the start bit and samples mid-bit;
-   P-03 UART receiver drops a byte on overrun instead of delivering a wrong one;
-   P-06 SPI controller samples MISO a clock later. Each needs its RTL test.
-3. **Receivers against real senders**: device models with rate error, jitter and slow edges;
-   publish the tolerance per protocol and clocks per bit (V7, V11, P-15).
-4. **Move `after_freeze/` to the RTL suite**, then ask a person from outside to write one
-   protocol from the documents and record how long it took.
-5. **Timing checks**: make the assembler report programs it cannot judge (no `@`, or
-   re-phased at every bit) instead of printing a period (FX-1, J7).
-6. **Proofs**: a promptness property and an independent chain definition in a wrapper under
-   `formal/`, covers for every antecedent, two frames in the UART proof (V1, V6).
-7. **Tests**: directed tests for the seven surviving engine and FIFO mutants, value-sensitive
-   coverage bins, a seed matrix, a reset test with the clock stopped (V5, V8, V10).
-8. **CI**: formal proofs and lint as jobs, with logs kept.
-9. **Host port specification**: frame timing diagram with minimum times (R4, R5).
-10. **A final layout run on the final commit**, so the submitted revision itself carries the
-    GDS, precheck and gate-level results.
+2. **A person from outside writes one protocol** from the documents, and the time it took is
+   recorded. `after_freeze/` was written by a reviewer of the kind described under "AI usage".
+3. **Receivers against real senders**: rate error and jitter for the SPI target, I2C target,
+   PS/2 and 1-Wire, as now done for the UART; a tolerance table per protocol (V11, P-15).
+4. **Protocol-level tests of `after_freeze/` on the RTL** (today: protocol checks on the
+   model, lock-step on the RTL), starting with low-speed USB.
+5. **Firmware**: I2C controller bus-stuck detection and a stretch timeout (P-07); PS/2
+   resynchronisation and host-to-device direction (P-05); 1-Wire search (P-11).
+6. **Coverage**: value-sensitive bins, branch conditions per source, host-side bins; drop
+   the duplicate shift encodings (V8).
+7. **Host port**: frames from a host that is not synchronous to the chip clock, at SCK rates
+   up to the limit (R5).
+8. **A final layout run on the final commit**, so the submitted revision itself carries the
+   GDS, precheck and gate-level results.
 
 ## 2. Needs a hardware change and a new layout run
 

@@ -45,8 +45,14 @@ read:   ldi   r0, 0xFF
         ldi   r1, 8
 wbit:   sho   r0, msb, 0      ; SDA = bit while SCL is low
         wait  in1.hi
-        wait  in1.lo
-        djnz  r1, wbit
+        tst   0               ; watch SDA while SCL is high, as the receive loop does
+        jc    w1
+        wait  in1.lo, in0.hi  ; SDA low: a rising SDA is STOP
+        jc    idle
+        jmp   wnext
+w1:     wait  in1.lo, in0.lo  ; SDA high: a falling SDA is a repeated START
+        jc    start
+wnext:  djnz  r1, wbit
         set   0               ; release SDA for the controller's acknowledge
         wait  in1.hi
         tst   0               ; C = 1: not acknowledged, the controller is done

@@ -1,0 +1,65 @@
+name: verify
+# The proofs, lint and mutation testing reported in docs/verification.md. The logs of these
+# jobs are the record for those numbers.
+on:
+  push:
+    paths: ["src/**", "formal/**", "fw/uart_tx.s", "test/test.py", "test/mutate.py", "tools/lyre/**", ".github/workflows/verify.yaml"]
+  workflow_dispatch:
+jobs:
+  formal:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Yosys and Z3
+        run: sudo apt-get update && sudo apt-get install -y yosys z3
+      - name: Proofs (engine timing rules, wrong engines, UART firmware, planted bugs)
+        shell: bash
+        run: |
+          set -o pipefail
+          sh formal/run.sh 2>&1 | tee formal.log
+          { echo '```'; cat formal.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: formal-log
+          path: formal.log
+          if-no-files-found: error
+
+  lint:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Verilator
+        run: sudo apt-get update && sudo apt-get install -y verilator
+      - name: Lint
+        # DECLFILENAME: the top module's name is fixed by Tiny Tapeout and differs from project.v.
+        # SYNCASYNCNET: the synchronised reset is used as an asynchronous reset by design.
+        run: |
+          verilator --version
+          verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-SYNCASYNCNET --top-module tt_um_alphasafal_lyrebird \
+            src/project.v src/lyre_top.v src/lyre_host.v src/lyre_unit.v src/lyre_engine.v src/lyre_fifo.v
+
+  mutation:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install iverilog
+        run: sudo apt-get update && sudo apt-get install -y iverilog
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - run: pip install -r test/requirements.txt
+      - name: Every planted bug must be caught
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 test/mutate.py 2>&1 | tee mutation.log
+          { echo '```'; cat mutation.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutation-log
+          path: mutation.log
+          if-no-files-found: error

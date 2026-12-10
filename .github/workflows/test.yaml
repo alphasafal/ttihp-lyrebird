@@ -28,7 +28,12 @@ jobs:
           python3 test/test_model.py
           python3 test/test_quickstart.py
 
+      - name: Protocols written after the hardware freeze (golden model)
+        run: python3 after_freeze/check.py
+
       - name: Run tests
+        env:
+          LYRE_SEED: ${{ github.run_number }}     # a new seed for the random test on every run
         run: |
           cd test
           make clean

@@ -3,6 +3,8 @@
 ;   SCK = clk / (2 * (PERIOD + 1))
 ;   CPOL is the reset level of out1: OINIT = 0b0100 for mode 1, 0b0110 for mode 3
 ;   host: push N then N bytes; pop N bytes
+;   MISO is sampled on the trailing edge, so the path SCK pad -> peripheral -> MISO pad may
+;   take up to PERIOD - 1 clocks
         dirm  7, 7            ; drive MOSI, SCK and CSn
 frame:  pull  r2              ; N = bytes in this frame
       @ clr   2               ; CSn low

@@ -35,7 +35,7 @@ def test_uart_tx_exact_timing():
         assert mon.bytes == data and mon.exact and not mon.errors and not b.chip.u[0].late
 
 def test_uart_rx():
-    for div in (4, 16, 286):
+    for div in (5, 16, 286):
         drv = UartDrv(("ui", 3), div)
         b = Bench(drv)
         b.load(assemble(FW("uart_rx"))[0])
@@ -53,30 +53,57 @@ def test_uart_rx():
         b.until(lambda: drv.idle); b.tick(2 * div)
         assert b.pop(0) is None
 
-def uart_burst(div, gap):
-    drv = UartDrv(("ui", 3), div, gap=gap)
+def uart_burst(div, gap, err=0.0, n=12):
+    drv = UartDrv(("ui", 3), div, gap=gap, err=err, phase=random.random())
     b = Bench(drv)
     b.load(assemble(FW("uart_rx"))[0])
     setup(b, 0, 0, div - 1, ins=(UI(3), 0, 0, 0))
     b.tick(4 * div + random.randrange(div))             # any phase between line and engine
-    data = [0x00, 0xFF, 0x55, 0xAA] + [random.randrange(256) for _ in range(8)]
+    data = [0x00, 0xFF, 0x55, 0xAA] + [random.randrange(256) for _ in range(n - 4)]
     drv.send(*data)
     got = []
-    for _ in range(len(data) * (11 * div + gap)):
+    for _ in range(len(data) * (12 * div + gap)):
         b.tick()
         if (v := b.pop(0)) is not None:
             got.append(v)
     return got, data
 
 def test_uart_rx_back_to_back():
-    """Frames that follow each other with no idle time, from 8 clocks per bit up. At 4 to 7
+    """Frames that follow each other with no idle time, from 8 clocks per bit up. At 5 to 7
     clocks per bit the receiver needs one idle bit between frames (docs/architecture.md)."""
     for _ in range(8):
-        for div, gap in ((8, 0), (16, 0), (286, 0), (4, 4)):
+        for div, gap in ((8, 0), (16, 0), (286, 0), (5, 5)):
             got, data = uart_burst(div, gap)
             assert got == data, (div, gap, got, data)
-    got, data = uart_burst(4, 0)                         # the documented limit is real
-    assert got != data
+
+def test_uart_rx_sender_off_frequency():
+    """A real sender has its own clock. 20 frames back to back from a sender that is fast or
+    slow by the usual 2%, at any phase: 8 clocks per bit takes 2% slow and 1.5% fast, 16 and
+    more take 2% either way (err < 0 is a fast sender)."""
+    for div, errs in ((8, (-0.015, 0.02)), (16, (-0.02, 0.02)), (33, (-0.02, 0.02)), (286, (-0.02, 0.02))):
+        for err in errs:
+            for _ in range(2 if div == 286 else 6):
+                got, data = uart_burst(div, 0, err, n=20)
+                assert got == data, (div, err, got, data)
+
+def test_uart_rx_overrun():
+    """Host not reading: the FIFO keeps the first four bytes, later ones are dropped, flag 7
+    says so, and the receiver is still in step with the line afterwards."""
+    drv = UartDrv(("ui", 3), 16, phase=0.3)
+    b = Bench(drv)
+    b.load(assemble(FW("uart_rx"))[0])
+    setup(b, 0, 0, 15, ins=(UI(3), 0, 0, 0))
+    b.tick(64)
+    drv.send(*range(0x41, 0x4D))
+    b.tick(int(6.4 * 160))                               # the host wakes up in the seventh frame
+    assert b.rd(R_FLAGS) & 0x80
+    got = []
+    while not drv.idle or b.chip.u[0].rx:
+        b.tick(4)
+        if (v := b.pop(0)) is not None:
+            got.append(v)
+    assert got[:4] == [0x41, 0x42, 0x43, 0x44], got
+    assert got[4:] == list(range(0x4D - len(got[4:]), 0x4D)) and len(got) >= 9, got   # only whole bytes, in order
 
 def test_uart_loopback_through_pin_readback():
     b = Bench()
@@ -84,13 +111,14 @@ def test_uart_loopback_through_pin_readback():
     b.load(image)
     setup(b, 0, entry["tx"], 15, oinit=1, pins={4: 0})
     setup(b, 1, entry["rx"], 15, ins=(UO(4), 0, 0, 0))  # RX listens to uo_out[4] inside the chip
+    b.tick(40)                                          # the receiver measures PERIOD first
     for x in (0x12, 0xFE, 0x80):
         b.push(0, x)
         b.until(lambda: b.chip.u[1].rx)
         assert b.pop(1) == x
 
-def spi_run(mode, period, data, reply):
-    tgt = SpiTarget(cs=("uio", 0), sck=("uio", 3), mosi=("uio", 1), miso=("uio", 2), mode=mode, reply=reply)
+def spi_run(mode, period, data, reply, delay=0):
+    tgt = SpiTarget(cs=("uio", 0), sck=("uio", 3), mosi=("uio", 1), miso=("uio", 2), mode=mode, reply=reply, delay=delay)
     b = Bench(tgt)
     b.load(assemble(FW("spi_cpha%d" % (mode & 1)))[0])
     setup(b, 0, 0, period, ins=(UIO(2), 0, 0, 0), oinit=4 | (mode >> 1) << 1,
@@ -105,15 +133,18 @@ def spi_run(mode, period, data, reply):
     return tgt, got
 
 def test_spi_all_modes():
-    """Writes work up to SCK = clk/4. Reads need PERIOD >= 2 (clk/6): the two-flop input
-    synchroniser plus the peripheral's reaction take three clocks of every half period."""
+    """Writes work up to SCK = clk/4 in every mode. Reads: a peripheral that answers `delay`
+    whole clocks after the SCK edge is read correctly from PERIOD = delay + 1 in modes 0 and 2
+    (MISO is sampled a clock after the edge) and from delay + 2 in modes 1 and 3."""
     for mode in range(4):
         for period in (1, 2, 5):
-            data = [random.randrange(256) for _ in range(5)]
-            reply = [random.randrange(256) for _ in range(5)]
-            tgt, got = spi_run(mode, period, data, list(reply))
-            assert tgt.rx == data and tgt.frames == 1, (mode, period, tgt.rx, data)
-            assert period < 2 or got == reply, (mode, period, got, reply)
+            for delay in (0, 1, 3):
+                data = [random.randrange(256) for _ in range(5)]
+                reply = [random.randrange(256) for _ in range(5)]
+                tgt, got = spi_run(mode, period, data, list(reply), delay)
+                assert tgt.rx == data and tgt.frames == 1, (mode, period, tgt.rx, data)
+                if period >= delay + 1 + (mode & 1):
+                    assert got == reply, (mode, period, delay, got, reply)
 
 def i2c_bench(period=9, stretch=0):
     tgt = I2cTarget(("uio", 6), ("uio", 7), 0x50, stretch)
@@ -309,6 +340,26 @@ def test_i2c_target():
         ctl, got = i2c_target_run(half)
         assert ctl.acks == [False, True, True, True, True, True, True], (half, ctl.acks)
         assert got == [0xDE, 0xAD, 0x77] and ctl.got == [0x11, 0x22], (half, got, ctl.got)
+
+def test_i2c_target_stop_while_transmitting():
+    """A controller that acknowledges its last byte and then stops, or that restarts in the
+    middle of a read. The target must see the STOP or START, must not answer the next
+    transfer (which is for another device) and must answer the one after."""
+    for half in (12, 40):
+        ctl = I2cCtrl(scl=("uio", 6), sda=("uio", 7), half=half)
+        b = Bench(ctl)
+        b.load(assemble(FW("i2c_target"))[0])
+        setup(b, 0, 0, 0, ins=(UIO(7), UIO(6), 0, 0), od=1, oinit=1, pins={15: 0})
+        b.push(0, 0x42 << 1, 0x11)
+        ctl.start(); ctl.write(0x42 << 1 | 1); ctl.read(); ctl.stop()          # ACK, then STOP
+        b.until(lambda: ctl.idle, 400000)
+        b.push(0, 0x00)                                                         # a reply for later
+        ctl.start(); ctl.write(0x20 << 1); ctl.write(0xF0); ctl.stop()         # someone else's transfer
+        ctl.start(); ctl.write(0x42 << 1 | 1); ctl.read(); ctl.read()           # read, cut short by ...
+        ctl.start(); ctl.write(0x42 << 1); ctl.write(0x77); ctl.stop()         # ... a repeated START
+        b.until(lambda: ctl.idle, 400000); b.tick(20)
+        assert ctl.acks == [True, False, False, True, True, True], (half, ctl.acks)
+        assert ctl.got == [0x11, 0x00, 0xFF] and b.pop(0) == 0x77, (half, ctl.got)
 
 def test_i2c_target_nacks_when_full():
     """With the host not reading, the fifth data byte finds the FIFO full: it must be NACKed,

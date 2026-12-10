@@ -1,7 +1,6 @@
 # Protocols written after the hardware freeze
 
-The hardware was frozen at tag `rtl-freeze` (commit `0b7dd66`, the revision layout run 7
-signed off). Everything here was written afterwards, as firmware only, by a reviewer who
+The hardware was frozen at commit `0b7dd66` (the revision layout runs 7 and 8 signed off). Everything here was written afterwards, as firmware only, by a reviewer who
 was given the documents and the tools but no help from the authors (who the reviewers are:
 `docs/verification.md`, "AI usage"). It is evidence for one
 question: how far does the chip stretch to protocols it was not designed around?

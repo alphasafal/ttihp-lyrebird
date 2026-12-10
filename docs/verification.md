@@ -172,13 +172,13 @@ Python 3.13.
 | RTL suite | 21 of 21 tests pass (13 at the time of layout run 7; added since: a two-line pulse receiver, three host-port tests, corner values and same-clock collisions, reset without a clock, host frame timing at its documented minimums, and the post-freeze programs in lock-step), including four protocols running at once (twice), the I2C target with FIFO overflow, I2C wire timing checked at Fast mode, UART back-to-back frames, a single step landing inside a program read-back, and FIFO reads abandoned part-way |
 | Lock-step | about 1.2 million clocks in one run of the suite (760,000 with the 13 tests of December 8), every engine compared on every clock, no mismatch. The random test alone: 348,055 clocks, 144,602 instructions executed. In CI the seed is the run number, so every run uses a new one. Seeds 1-4 of the random test were also run during development, each about 330,000 clocks |
 | Functional coverage | 171 of 171 bins (what the bins do not cover: "What is not verified") |
-| Mutation testing | 54 mutants: the 38 of December 8 (37 killed, 1 equivalent: a redundant guard in the FIFO) and 16 planted by a reviewer on December 10, all of which passed the suite as it then was. With the tests added since, each of the 16 is killed by the test written for it, except one that a simulation cannot see (the host port tapping the first synchroniser stage; checked by reading). The full campaign runs in CI (`verify` workflow, `mutation` job) and its log is the record |
-| Formal, all programs | `formal/fv_engine.v` together with the 10 assertions inside `lyre_engine`: bounded check to depth 12 (27 s), induction with k = 2 (4 s), all five covers reached by step 7. Seven wrong engines each fail |
+| Mutation testing | 54 mutants: 52 killed, 0 survived, 2 without an effect a simulation can see (a redundant guard in the FIFO; the host port tapping the first synchroniser stage, which only matters for metastability). 38 are from December 8; 16 were planted by a reviewer on December 10 and all passed the suite as it then was. Each of those is now killed by the test written for it. Run by CI (`verify` workflow, `mutation` job, about 85 min); run 48479833803 has the 52 kills, and stopped on a wrong search pattern in the last entry, fixed since |
+| Formal, all programs | `formal/fv_engine.v` together with the 10 assertions inside `lyre_engine`: bounded check to depth 12, induction with k = 2, all five covers reached by step 7. Seven wrong engines each fail. Passed in CI (`verify` workflow, `formal` job, 39 min for all proofs; run 48479833803) and locally |
 | Hardcaml equivalence | the Hardcaml engine (`hardcaml/src/engine.ml`, 1,676 lines of generated Verilog) equals `src/lyre_engine.v`: base case over 8 clocks (24 s), induction (1 s), cover reached; the planted difference fails the proof. Compiled and proved in CI, and the proof repeated locally on the generated Verilog. This shows the translation is exact; it is not a second opinion on the design |
 | FPGA build (Tang Nano 20K) | the unchanged RTL builds with the open-source Gowin flow: 9,361 of 20,736 LUT4 (45%), 1,841 flip-flops (11%), the program memory in 144 small RAMs, all 26 pins placed; timing met at 27 MHz (maximum 36.8 MHz). Not yet run on a board |
-| Formal, UART TX firmware | PERIOD 1: two frames, bounded check to depth 56, for all byte pairs and all arrival times in the window; a cover reaches two whole frames at step 48. PERIOD 2: one frame, depth 46. The engine that never pulls 0x42 fails the proof within 3 minutes; the firmware that sends one byte must fail it too. The depth-56 check takes about an hour with Z3, so these run in the `verify` workflow (`formal` job), whose log is the record |
+| Formal, UART TX firmware | PERIOD 1: two frames, bounded check to depth 56, for all byte pairs and all arrival times in the window: passes (57 min locally under load); a cover reaches two whole frames at step 48. PERIOD 2: one frame, depth 46: passes. The engine that never pulls 0x42 and the firmware that sends one byte both fail the proof, as they must. All in the same CI job |
 | Synthesis (Yosys, IHP sg13cmos5l) | 16,600 cells, 3,273 flip-flops, no latches, 0.402 mm2 of cells = 33% of the 1724 x 711 um tile (December 8); longest logic path 6.2 ns (typical) and 9.7 ns (slow corner) before wiring (ABC estimates, December 3). Layout results below |
-| Gate level | 21 of 21 tests pass on the Yosys netlist with the IHP cell models (December 10, 20 min), with the firmware and tests of this revision; three of them (register read-back against the model, the post-freeze programs and the random test) need the golden model and check nothing there, so 18 that check something. The `gl_test` action runs them on the real hardened netlist; its last run (layout run 7) had the 13 tests of that date |
+| Gate level | 21 of 21 tests pass on the hardened netlist of layout run 8 (`gl_test`), with the firmware and tests of this revision; three of them (register read-back against the model, the post-freeze programs and the random test) need the golden model and check nothing there, so 18 that check pins. The same 21 pass locally on the Yosys netlist with the IHP cell models |
 
 ### What mutation testing changed
 
@@ -218,7 +218,8 @@ estimates; the routed length was 3.16 m in run 3 and 3.19 m in run 7.
 | 4 (Dec 7, 2 h 31 min) | run 3 plus a reset synchroniser (2 flip-flops), 30 ns | **Failed: hold.** 29 violations at the fast corner (1.32 V, -40 C) and 1 at typical, all register to register. Setup met at every corner; routing DRC, Magic DRC and LVS clean; precheck and gate-level test did not run. |
 | 5 (Dec 8, 42 min) | review fixes (below) and `PL_RESIZER_HOLD_SLACK_MARGIN` 0.1 -> 0.3 ns, 30 ns | **Failed before detailed routing.** The router stopped while reading the global routes: one net's route was left disconnected (`DRT-0218`). The larger margin had made the repair insert 7,529 hold buffers (3,318 in run 4): utilisation 53.5%, estimated wire 5.4 m, Metal3 at 104% of its routing capacity (74% in run 4). |
 | 6 (Dec 8, 1 h 23 min) | same design; margin 0.15 ns after the clock tree, plus the hold repair after global routing (`RUN_POST_GRT_RESIZER_TIMING`, margin 0.05 ns) | **Failed before detailed routing**, the same error on another net. 3,548 buffers, estimated wire 5.3 m, Metal3 at 103%. The repair after global routing reported no hold violation, but on estimated wires; this run has no timing after routing. |
-| 7 (Dec 9, 4 h 43 min; GitHub run 48346770505, commit `0b7dd66`, tag `rtl-freeze`) | same RTL; `PL_TARGET_DENSITY_PCT` 60 -> 50 and run 6's hold settings. The flow had also moved: LibreLane 3.1.0rc1 and Yosys 0.71, against 3.1.0.dev8 and 0.70 in run 6 | **Passed.** Utilisation 42.0% before and 48.2% after hold repair; 66% global-routing demand (Metal2 77%, Metal3 82%, Metal4 36%). 3,623 hold buffers after the clock tree and 3 more after global routing. No setup or hold violation at any corner in the final timing check. Slack at the slow corner 8.96 ns on a 30 ns clock, which is 47.5 MHz (75 MHz typical, 114 MHz fast). Routing DRC, Magic DRC and LVS clean; Tiny Tapeout precheck passed; `gl_test` passed on the hardened netlist (13 tests, of which the random lock-step test has nothing to compare with at gate level, so 12 that check something). Max-slew and max-capacitance warnings remain, as in every run; they have not been examined one by one. |
+| 7 (Dec 9, 4 h 43 min; GitHub run 48346770505, commit `0b7dd66`) | same RTL; `PL_TARGET_DENSITY_PCT` 60 -> 50 and run 6's hold settings. The flow had also moved: LibreLane 3.1.0rc1 and Yosys 0.71, against 3.1.0.dev8 and 0.70 in run 6 | **Passed.** Utilisation 42.0% before and 48.2% after hold repair; 66% global-routing demand (Metal2 77%, Metal3 82%, Metal4 36%). 3,623 hold buffers after the clock tree and 3 more after global routing. No setup or hold violation at any corner in the final timing check. Slack at the slow corner 8.96 ns on a 30 ns clock, which is 47.5 MHz (75 MHz typical, 114 MHz fast). Routing DRC, Magic DRC and LVS clean; Tiny Tapeout precheck passed; `gl_test` passed on the hardened netlist (13 tests, of which the random lock-step test has nothing to compare with at gate level, so 12 that check something). Max-slew and max-capacitance warnings remain, as in every run; they have not been examined one by one. |
+| 8 (Dec 10, 2 h 50 min; GitHub run 48479864125, commit `f0679d9`) | the same `src/` and `info.yaml` as run 7, the same flow version; firmware and tests of December 10 | **Passed**, and identical to run 7 where the log can be compared: utilisation 42.0% and 48.2%, 3,196 hold endpoints and 3,623 buffers after the clock tree, 37 endpoints and 3 buffers after global routing, Metal2 77%, Metal3 82%, Metal4 36%, 3.19 m of routed wire, no setup or hold violation. Precheck passed. `gl_test` passed with 21 of 21 tests on the hardened netlist (18 that check pins). The 3D viewer was published by this run. |
 
 What the logs show, and what they do not.
 
@@ -230,8 +231,9 @@ What the logs show, and what they do not.
 * **Why run 7 passed is not established.** The placement density changed, and so did the
   version of the flow and with it the synthesised netlist. Run 7's routing figures (Metal3
   82.0%, estimate 4.33 m) are those of run 3 (80.5%, 4.30 m), which used 60% density. The
-  flow version is not pinned (`tt-gds-action@ttihp27a` follows a branch), so a later run of
-  the same commit may differ again.
+  flow version is not pinned (`tt-gds-action@ttihp27a` follows a branch), so a later run may
+  differ again. With the flow unchanged it is repeatable: run 8 built the same hardware a day
+  later and reproduced run 7's figures exactly.
 * **Hold.** In run 4, 3,148 flip-flop inputs were below the +0.10 ns target before repair and
   about 970 of them were negative (worst -0.137 ns at the fast corner). The cause the logs
   support is the flow's default constraint file, which puts 0.25 ns of clock uncertainty on
@@ -256,9 +258,9 @@ What the logs show, and what they do not.
   within a clock (SPI MISO, the host port) needs more time than that, which is why reads are
   specified at clk/6 or slower.
 
-Sign-off counts only for the exact revision a run built. Run 7 built commit `0b7dd66`; nothing
-under `src/` or in `info.yaml` has changed since (`git diff rtl-freeze -- src info.yaml` is
-empty). Any change there needs a complete new run, and the history above says a new run may
+Sign-off counts only for the exact revision a run built. Run 7 built commit `0b7dd66` and run 8
+commit `f0679d9`; nothing under `src/` or in `info.yaml` differs between them or has changed
+since (`git diff 0b7dd66 -- src info.yaml` is empty). Any change there needs a complete new run, and the history above says a new run may
 fail.
 
 What the runs taught us: the clock is set by one loop, "read the 128-word program memory,
@@ -358,7 +360,8 @@ Open, with the reviewer's identifier (order of work in `docs/ROADMAP.md`):
 
 ## What is not verified
 
-* **Sign-off is per revision, and its margin is small** ("Layout runs" above).
+* **Sign-off is per revision, and its margin is small** ("Layout runs" above). Runs 7 and 8
+  cover the hardware of this revision.
 * **No hardware.** Nothing has run on an FPGA or on silicon. The FPGA build and the demo
   script have been checked in simulation only.
 * **What the engine proof covers.** The timing of execution, the bit timer, the prescaler,

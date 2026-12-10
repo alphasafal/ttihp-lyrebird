@@ -69,7 +69,7 @@ MUTANTS = [
     (T, "assign uo_out[k] = miso;", "assign uo_out[k] = mo[0] ? vo : miso;", "the pin map can take MISO"),
     (H, "              ld <= ~wmode;", "              ld <= ~wmode & ~space;", "a register read burst repeats the first word"),
     (P, "lyre_top core (", "lyre_top core0 (", "instance renamed: lock-step would be off"),
-    (T, "(ui_s[2:0])", "(ui_s1[2:0])", "host port taps the first synchroniser stage",
+    (T, ".csn(ui_s[0]), .sck(ui_s[1]), .mosi(ui_s[2])", ".csn(ui_s1[0]), .sck(ui_s1[1]), .mosi(ui_s1[2])", "host port taps the first synchroniser stage",
      "not observable: the simulation has no metastability; checked by reading the source"),
 ]
 

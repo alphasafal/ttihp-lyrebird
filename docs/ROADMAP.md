@@ -1,7 +1,7 @@
 # Roadmap
 
 Deadline: January 18, 2027, 11:59 pm AoE. State on December 10, 2026: the hardware is frozen at
-tag `rtl-freeze` and signed off by layout run 7; everything below is what is still wrong or
+commit `0b7dd66` and signed off by layout runs 7 and 8; everything below is what is still wrong or
 missing. Identifiers refer to the review findings summarised in `docs/verification.md`.
 
 ## 1. No hardware change needed
@@ -23,12 +23,12 @@ In the order they matter.
    the duplicate shift encodings (V8).
 7. **Host port**: frames from a host that is not synchronous to the chip clock, at SCK rates
    up to the limit (R5).
-8. **A final layout run on the final commit**, so the submitted revision itself carries the
-   GDS, precheck and gate-level results.
+8. **A layout run on the commit that is submitted**, if anything the gate-level test uses
+   changes after run 8 (commit `f0679d9`).
 
 ## 2. Needs a hardware change and a new layout run
 
-Run 7 stays as the fallback; none of this goes to `main` unless a run passes.
+Runs 7 and 8 stay as the fallback; none of this goes to `main` unless a run passes.
 
 | Change | Why | Risk |
 |---|---|---|

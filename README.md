@@ -55,17 +55,21 @@ interval checked against the I2C specification's minimum by the test suite
 
 ## Status (December 10, 2026)
 
-**The hardware in this repository passes the Tiny Tapeout flow.** [Layout run 7](https://github.com/alphasafal/ttihp-lyrebird/actions/runs/48346770505)
-built `src/` as of commit `0b7dd66`; nothing under `src/` or in `info.yaml` has changed since.
+**The hardware in this repository passes the Tiny Tapeout flow, twice.**
+[Layout run 8](https://github.com/alphasafal/ttihp-lyrebird/actions/runs/48479864125) built commit
+`f0679d9` with the firmware and tests of that date. [Run 7](https://github.com/alphasafal/ttihp-lyrebird/actions/runs/48346770505)
+had built the same hardware a day earlier (`src/` and `info.yaml` have not changed since
+commit `0b7dd66`), and the two runs agree to the last hold buffer.
 
-| Check | Result (run 7, December 9) |
+| Check | Result (run 8, December 10) |
 |---|---|
 | GDS | passed: 8x4 tiles, 48% utilisation, no setup or hold violation at any corner for the 33 MHz target; routing DRC, Magic DRC and LVS clean |
 | Precheck | passed |
-| Gate-level test on the hardened netlist | passed: the 13 tests of that revision (12 that check pins; the lock-step test has no model to compare with at gate level) |
+| Gate-level test on the hardened netlist | passed: 21 of 21 tests (18 that check pins; three need the golden model, which has nothing to compare with at gate level) |
+| 3D viewer | [published](https://alphasafal.github.io/ttihp-lyrebird/) |
 
-It took seven runs: five failed (setup once, hold once, routing three times) and an earlier
-revision passed as run 3. What each run showed, and how little margin the result has, is in
+It took eight runs: five failed (setup once, hold once, routing three times), an earlier
+revision passed as run 3, and runs 7 and 8 passed for this hardware. What each run showed, and how little margin the result has, is in
 `docs/verification.md`, "Layout runs". Three rounds of adversarial review found several dozen problems. Those fixed and those still
 open are listed in the same file and in `docs/ROADMAP.md`.
 
@@ -78,7 +82,7 @@ open are listed in the same file and in `docs/ROADMAP.md`.
 | Written after the hardware was frozen | 11 more programs by a reviewer who was given the documents and not the authors' help (who the reviewers are: `docs/verification.md`, "AI usage"), on the golden model: low-speed USB bit layer (transmit, and receive with clock recovery, CRC16 check and ACK on chip), CAN transmit with arbitration, LIN with automatic baud rate, JTAG, DHT22, I2S, an 8-bit parallel bus; see `after_freeze/` |
 | Not done | No stretch goal is complete. A full USB device does not fit (128 words, 4-byte FIFOs); 10 Mbit/s Ethernet is out of reach at 33 MHz. Nothing has run on hardware. See "Limits" |
 | Four at once | four engines on four different programs: UART TX + UART RX + SPI controller + I2C controller in 100 of 128 words; WS2812 + 1-Wire + SPI target + PS/2 in 85 |
-| Tests | 21 RTL tests and 22 model tests pass; RTL and golden model compared on every clock (about 1.2 million per run); 171/171 coverage bins; 54 planted bugs in the mutation list, 16 of them from a reviewer (results: `docs/verification.md`); the timer rule proved for all programs; I2C wire timing checked against the specification; the engine translated to Hardcaml and proved to be the same circuit. What these do not cover is listed in `docs/verification.md` |
+| Tests | 21 RTL tests and 22 model tests pass; RTL and golden model compared on every clock (about 1.2 million per run); 171/171 coverage bins; of 54 planted bugs, 16 of them from a reviewer, 52 are caught and 2 have no effect a simulation can see; the timer rule proved for all programs; I2C wire timing checked against the specification; the engine translated to Hardcaml and proved to be the same circuit. What these do not cover is listed in `docs/verification.md` |
 | On an FPGA | builds for a Tang Nano 20K (45% of its logic, timing met at 27 MHz) with a guide for first demos; not yet run on a board |
 | Size | 16,600 cells, 3,273 flip-flops, 0.40 mm2 of cells (Yosys estimate) = 33% of the 8x4 tile; 48.2% utilisation after layout and hold repair (run 7) |
 | Speed | 33 MHz target, met at every corner after layout (run 7). The post-layout maximum is 47.5 MHz at the slow corner (1.08 V, 125 C) and 75 MHz at the typical corner (1.2 V, 25 C) |

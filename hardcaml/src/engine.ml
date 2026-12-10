@@ -1,6 +1,6 @@
 (* Lyrebird engine in Hardcaml: one time-triggered protocol processor.
 
-   The same circuit as src/lyre_engine.v, written independently in Jane Street's hardware
+   The same circuit as src/lyre_engine.v, translated by hand into Jane Street's hardware
    language. formal/equiv.sh proves the two equal: same outputs on every clock, for every
    input sequence, forever (k-induction). Every instruction takes one clock; an instruction
    with bit 15 set ("@") waits for the bit timer T to reach zero, executes on that clock and

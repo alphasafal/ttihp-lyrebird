@@ -3,14 +3,17 @@
 Three entry points. See `docs/verification.md` for what each layer is for.
 
 ```sh
-python3 test/test_model.py     # firmware on the golden model against device models (Python only)
-make -B                        # the same on the RTL, golden model in lock-step (needs iverilog, cocotb)
-python3 test/mutate.py         # mutation testing: plant bugs in the RTL, the suite must fail
+# from the repository root
+python3 test/test_model.py       # firmware on the golden model against device models (Python only)
+python3 test/test_quickstart.py  # the code blocks of fpga/README.md, host driver against the model
+(cd test && make -B)             # the same firmware on the RTL, golden model in lock-step (needs iverilog, cocotb)
+python3 test/mutate.py           # mutation testing: plant bugs in the RTL, the suite must fail (about 30 minutes)
 ```
 
 Useful variations:
 
 ```sh
+# in test/
 COCOTB_TEST_FILTER=test_i2c make -B          # one test
 LYRE_SEED=7 LYRE_ROUNDS=20 COCOTB_TEST_FILTER=test_random make -B   # another seed, longer
 ```
@@ -31,6 +34,10 @@ LYRE_SEED=7 LYRE_ROUNDS=20 COCOTB_TEST_FILTER=test_random make -B   # another se
 | `test_deadline_monitor_and_debug` | LATE flag against the assembler's bound; single step; halt |
 | `test_pin_turnaround` | one bidirectional pin driven, released and driven again |
 | `test_host_races` | host and engines touching FIFOs, flags and PERIOD on the same clock |
+| `test_two_line_receiver` | a two-line pulse receiver (`fw/two_line_rx.s`), written after the hardware freeze |
+| `test_fifo_read_burst` | several FIFO words in one read frame, including past empty |
+| `test_readback_all` | every readable register against the golden model |
+| `test_miso_is_reserved` | the pin map cannot take the host port's MISO |
 | `test_random_programs_lockstep` | random programs, RTL against golden model, functional coverage |
 
 In every test the golden model runs beside the RTL and all engine state, the flags and the

@@ -1,6 +1,7 @@
 // Lyrebird on the Tang Nano 20K. Pin numbers from Sipeed's example constraints and the board
 // schematic (v3921). Check them against the pinout card in the box before wiring anything.
-// Kept off pins 71-76 and 86 (driven by the on-board BL616) and 51 (PLL clock input).
+// Pin 51 (audio amplifier enable) is not used. Pins 25-31, 41, 42, 48, 49 are shared with the
+// RGB-LCD connector and 52, 53 with the HDMI DDC lines: leave those connectors empty.
 // Do not insert a micro-SD card: uio[6]/uio[7] share its data lines (80, 85).
 IO_LOC "clk" 4;
 // host port (connect a Raspberry Pi Pico running host/lyrebird.py)

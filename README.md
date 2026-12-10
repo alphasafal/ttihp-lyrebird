@@ -9,17 +9,29 @@ A lyrebird imitates any sound it hears. This chip imitates any wire protocol it 
 four small processors read pins, write pins and keep time, so UART, SPI, I2C and whatever
 comes next are short programs, loaded after fabrication.
 
-**The idea.** Any instruction can be pinned to the engine's bit clock with `@`. Pinned
-instructions run exactly one bit period apart; the code between them is free to branch and
-compute without moving an edge. Receivers re-phase the same clock from an input edge with one
-instruction. Whether a program can keep up is checked three ways that agree: by the assembler
-(static bound), by a LATE flag in the chip, and by a proof that holds for every program.
+**The idea.** Any instruction can be pinned to the engine's bit timer with `@`: it waits for
+the timer to reach zero, runs, and reloads it. Pinned instructions in a row therefore run
+exactly one bit period apart, and the code between them is free to branch and compute without
+moving an edge. A receiver re-phases the same timer from an input edge.
 
-Precisely: a pinned instruction never runs early, and one that has been reached and is ready
-when its tick comes runs exactly one bit period after the previous one. The assembler checks
-"reached", for every path through the program. "Ready" is up to the outside world only for a
-pinned `wait` or blocking FIFO access; the assembler lists those, and the LATE flag reports a
-miss either way.
+Three things check whether a program keeps up: the assembler bounds the code between pinned
+instructions, a sticky LATE flag in the chip records a miss, and a proof shows the timer rule
+holds for every program. All three have the same limit, stated here because it matters: they
+cover a *chain* of pinned instructions. A blocking FIFO access or a `wait` ends the chain, so
+the first pinned instruction after one is not checked, and a receiver that waits for "an edge
+or the tick" gets a bit spacing that depends on the instructions after the wait
+(`docs/architecture.md`, "Deadlines").
+
+**Prior art.** The structure is that of the RP2040's PIO: four small sequencers sharing one
+program memory, FIFOs to a host, shared flags, a shift with a side action on a second pin.
+The timing mechanism is the *deadline instruction* of Ip and Edwards (2006), later used in the
+PRET processors, and close to XMOS timed ports and the Propeller's `waitcnt`. What this design
+adds is small: the deadline is a one-bit prefix on any instruction, a miss sets a flag, the
+assembler bounds each chain, and the rule is proved on the RTL. Unlike PIO, an engine has four
+registers, an ALU and a CRC step, so bit stuffing, CRCs and bus arbitration run on the chip.
+The price is code size: the same simple protocols take 2 to 5 times more words here than PIO
+instructions (UART transmit 8 against 4, WS2812 8 against 4, I2C controller 62 against about
+22 with help from the CPU), periods are whole clocks, and an engine has four pins each way.
 
 ```
         drv   0
@@ -41,30 +53,35 @@ interval checked against the I2C specification's minimum by the test suite
 
 ![I2C Fast-mode transfer with measured START hold, SCL low, SCL high and STOP setup](docs/img/i2c_fast_mode.svg)
 
-## Status (December 8, 2026)
+## Status (December 10, 2026)
 
-| Revision | Layout (Tiny Tapeout GDS action) | Precheck | Gate-level test |
-|---|---|---|---|
-| run 3 (December 4) | **passed**: 8x4 tiles, setup and hold met at every corner for 33 MHz, DRC and LVS clean | passed | passed |
-| run 4 (December 7, + reset synchroniser) | **failed hold** at the fast corner (29 paths) and typical (1); setup, DRC, LVS clean | not run | not run |
-| run 5 (December 8, review fixes, hold margin 0.3 ns) | **failed routing**: the extra hold buffers did not fit | not run | not run |
-| run 6 (December 8, hold margin 0.15 ns + repair after global routing) | **failed routing**: hold fixed, but the placement's wiring did not fit | not run | not run |
-| current (run 6 + placement density 50%) | run 7 pending | pending | pending |
+**The hardware in this repository passes the Tiny Tapeout flow.** [Layout run 7](https://github.com/alphasafal/ttihp-lyrebird/actions/runs/48346770505)
+built `src/` as of commit `0b7dd66`; nothing under `src/` or in `info.yaml` has changed since.
 
-Only a revision with all three green counts as signed off; what runs 4 to 6 showed and the
-next change are in `docs/verification.md`, "Layout runs". An independent review found eleven
-problems, all reproduced and fixed with a test each; writing those tests found one more
-("Independent review" in the same file). **Not yet on hardware.** See `docs/PLAN.md`.
+| Check | Result (run 7, December 9) |
+|---|---|
+| GDS | passed: 8x4 tiles, 48% utilisation, no setup or hold violation at any corner for the 33 MHz target; routing DRC, Magic DRC and LVS clean |
+| Precheck | passed |
+| Gate-level test on the hardened netlist | passed: the 13 tests of that revision (12 that check pins; the lock-step test has no model to compare with at gate level) |
+
+It took seven runs: five failed (setup once, hold once, routing three times) and an earlier
+revision passed as run 3. What each run showed, and how little margin the result has, is in
+`docs/verification.md`, "Layout runs". Three rounds of adversarial review found several dozen problems. Those fixed and those still
+open are listed in the same file and in `docs/ROADMAP.md`.
+
+**Not yet on hardware**: no FPGA board and no silicon has run this design. See `docs/ROADMAP.md`.
 
 | | |
 |---|---|
 | Engines | 4, running concurrently, 128 shared program words |
-| Protocols so far | 7 wire protocols (UART, SPI, I2C, 1-Wire, WS2812, PS/2, Manchester), with SPI and I2C in both roles: 12 programs, all firmware for the same chip, plus a CRC-16 and a pin-turnaround example; see the table below |
+| Protocols shipped | UART, SPI, I2C, 1-Wire, WS2812, PS/2 keyboard receive and a Manchester line code, with SPI and I2C in both roles: 12 programs, plus a CRC-16 and a pin-turnaround example; see the table below. All in simulation |
+| Written after the hardware was frozen | 11 more programs by a reviewer who was given the documents and not the authors' help (who the reviewers are: `docs/verification.md`, "AI usage"), on the golden model: low-speed USB bit layer (transmit, and receive with clock recovery, CRC16 check and ACK on chip), CAN transmit with arbitration, LIN with automatic baud rate, JTAG, DHT22, I2S, an 8-bit parallel bus; see `after_freeze/` |
+| Not done | No stretch goal is complete. A full USB device does not fit (128 words, 4-byte FIFOs); 10 Mbit/s Ethernet is out of reach at 33 MHz. Nothing has run on hardware. See "Limits" |
 | Four at once | four engines on four different programs: UART TX + UART RX + SPI controller + I2C controller in 93 of 128 words; WS2812 + 1-Wire + SPI target + PS/2 in 85 |
-| Tests | 13 RTL tests and 19 model tests pass; RTL and golden model compared on every clock (about 760,000 per run); 171/171 coverage bins; 37 of 38 planted bugs caught and the other one has no observable effect; timing guarantee proved for all programs; I2C wire timing checked against the specification; the engine written again in Hardcaml and proved to be the same circuit |
+| Tests | 17 RTL tests and 19 model tests pass; RTL and golden model compared on every clock (about 900,000 per run); 171/171 coverage bins; 37 of 38 planted bugs caught and the other one has no observable effect; the timer rule proved for all programs; I2C wire timing checked against the specification; the engine translated to Hardcaml and proved to be the same circuit. What these do not cover is listed in `docs/verification.md` |
 | On an FPGA | builds for a Tang Nano 20K (45% of its logic, timing met at 27 MHz) with a guide for first demos; not yet run on a board |
-| Size | 16,600 cells, 3,273 flip-flops, 0.40 mm2 of cells (Yosys estimate) = 33% of the 8x4 tile; 47.7% utilisation after layout and hold repair (run 3) |
-| Speed | 33 MHz signed off at the slow corner (1.08 V, 125 C); the first layout run met 62.5 MHz at the typical corner (1.2 V, 25 C) |
+| Size | 16,600 cells, 3,273 flip-flops, 0.40 mm2 of cells (Yosys estimate) = 33% of the 8x4 tile; 48.2% utilisation after layout and hold repair (run 7) |
+| Speed | 33 MHz target, met at every corner after layout (run 7). The post-layout maximum is 47.5 MHz at the slow corner (1.08 V, 125 C) and 75 MHz at the typical corner (1.2 V, 25 C) |
 
 ## Protocols
 
@@ -79,15 +96,40 @@ simulation (golden model and RTL); none has been tried with a real device yet. R
 | `fw/uart_rx.s` | UART receiver, 8N1 | 10 | start-bit re-phasing, framing errors dropped; back-to-back frames from 8 clocks per bit (4.1 Mbaud), with one idle bit between frames from 4 |
 | `fw/spi_cpha0.s`, `fw/spi_cpha1.s` | SPI controller, modes 0-3 | 13, 12 | SCK up to clk/4 (writes), clk/6 (reads) |
 | `fw/spi_target.s` | SPI target (peripheral), mode 0 | 20 | SCK half period down to 8 clocks (2 MHz); MISO changes only while SCK is low |
-| `fw/i2c_ctrl.s` | I2C controller | 62 | Standard mode (98 kHz) and Fast mode (363 kHz) with every START, STOP, SCL low and SCL high interval measured against the specification minimums, also with clock stretching; repeated start, NAK |
+| `fw/i2c_ctrl.s` | I2C controller | 62 | Standard mode (98 kHz) and Fast mode (359 kHz) with every START, STOP, SCL low and SCL high interval measured against the specification minimums, also with clock stretching; repeated start, NAK |
 | `fw/i2c_target.s` | I2C target (peripheral), 7-bit address | 49 | ignores other addresses; repeated start; NAKs a byte when its FIFO is full; to 400 kHz |
 | `fw/onewire.s` | 1-Wire controller | 34 | reset/presence, write and read slots, empty bus |
 | `fw/ws2812.s` | WS2812 / NeoPixel LED driver | 8 | pulse widths decoded, every bit exactly 3 ticks; PERIOD 13 (0.42 / 0.85 us high) fits the original WS2812B; newer parts such as the WS2812B-V5 want a 0 pulse under 0.38 us and a reset pause over 280 us, e.g. PERIOD 10 (0.33 / 0.67 us); check the part's datasheet |
-| `fw/ps2_rx.s` | PS/2 keyboard/mouse receiver | 23 | parity and framing errors dropped |
+| `fw/ps2_rx.s` | PS/2 keyboard receiver (device to host only) | 23 | parity and framing errors dropped |
 | `fw/manchester_tx.s` | Manchester (IEEE 802.3) transmitter | 10 | every edge on the half-bit grid |
 | `fw/manchester_rx.s` | Manchester receiver with clock recovery in firmware | 34 | transmitter bit period 10% shorter to 30% longer than nominal |
 | `fw/crc16.s` | CRC-16/USB with the `lfsr` instruction | 17 | check value 0xB4C8 |
 | `fw/turnaround.s` | bidirectional pin drive / release | 17 | read-back after each change |
+
+## Limits
+
+* **Program memory**: 128 words shared by four engines, no call and return, no data memory.
+* **Host path**: FIFOs are 4 bytes deep; the host port moves at most one byte per 128 clocks,
+  has no interrupt and no overflow flag. A byte written to a full FIFO is dropped silently,
+  and a receiver whose FIFO is full stalls. Streams longer than 4 bytes need a host that keeps
+  pace exactly.
+* **Pins**: four inputs and four outputs per engine; an 8-bit bus takes three engines.
+* **Rates**: periods are whole clocks (2 Mbaud is 3% off at 33 MHz). Outputs toggle at up to
+  clk/2; anything read back is limited to about clk/6. Inputs pass a two-clock synchroniser
+  and edges are seen only while an engine waits for them.
+* **Receivers** are tested with ideal senders. Measured with a sender of slightly wrong rate,
+  the UART receiver needs 16 clocks per bit or more (33 for back-to-back frames) to accept
+  the usual +/-2%.
+* **Stretch goals**: low-speed USB works at the bit layer on the model (above); a device that
+  enumerates does not fit. 10BASE-T cannot be generated or received.
+* **Evidence**: everything here is simulation. The device models were written by the same
+  author as the firmware; an independent check found protocol errors they miss
+  (`docs/ROADMAP.md`).
+
+## How it was built
+
+The competition asks entrants to say how AI tools were used. That account, with who did what
+and how the result was reviewed, is in `docs/verification.md`, "AI usage".
 
 ## Try it
 
@@ -112,7 +154,8 @@ sh syn/run.sh <sg13cmos5l typ .lib> 7 4       # area estimate (needs yosys and t
 | `docs/verification.md` | how it is verified, results, what is not verified, AI usage |
 | `hardcaml/` | the engine written again in Hardcaml, with a proof that it is the same circuit |
 | `fpga/` | Lyrebird on a Tang Nano 20K FPGA board: wrapper, pins, build, first demos |
-| `docs/PLAN.md` | the plan to the January 18 deadline |
+| `docs/ROADMAP.md` | open problems and what is left to do |
+| `after_freeze/` | protocols written after the hardware freeze, from the documents alone |
 | `src/` | RTL (about 650 lines of Verilog) |
 | `tools/lyre/` | assembler with deadline analysis, golden model, device models |
 | `fw/` | protocol firmware |

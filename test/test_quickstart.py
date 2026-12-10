@@ -1,0 +1,129 @@
+"""The first demos of fpga/README.md, run literally: the Python blocks of that file are executed
+with host/lyrebird.py's own methods against the golden model. The SPI object advances the model
+by each frame's duration at the driver's 1 MHz default plus 150 us of host software time, and
+applies writes, reads and FIFO pops where src/lyre_host.v does.
+
+    python3 test/test_quickstart.py        (from the repository root)
+"""
+import importlib.util, os, re, sys, tempfile, types
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from lyre.isa import *
+from lyre.asm import assemble
+from lyre.models import Bench, UartMon, Ws2812Mon, I2cTarget, I2cTiming
+
+CLK = 27_000_000
+
+
+class Edges:
+    def __init__(s, pin): s.pin, s.last, s.n = pin, None, 0
+    def step(s, p):
+        v = p.get(s.pin)
+        s.n += v != s.last and s.last is not None
+        s.last = v
+
+
+class Host:
+    def __init__(s, bench, sck_hz=1_000_000, overhead_us=150):
+        s.b, s.bit, s.ovh = bench, round(CLK / sck_hz), round(overhead_us * CLK / 1e6)
+
+    def tick(s, n=1, wr=None, pop=None, progrd=False):
+        b = s.b
+        for _ in range(n):
+            b.pads.update(*b.chip.pads())
+            for m in b.models: m.step(b.pads)
+            b.chip.step(b.pads.ui, b.pads.uio_in(), wr, pop, progrd=progrd)
+            wr = pop = None
+
+    def frame(s, out):
+        chip, bit = s.b.chip, s.bit
+        write, space, addr = out[0] >> 7 & 1, out[0] & 1, out[1]
+        rx = bytearray(len(out))
+        s.tick(16 * bit)
+        for k in range((len(out) - 2) // 2):
+            a = addr if space else (addr + k) & 0xFF
+            if write:
+                s.tick(16 * bit - bit // 2 - 1)
+                s.tick(1, wr=(space, a, out[2 + 2 * k] << 8 | out[3 + 2 * k]))
+                s.tick(bit // 2)
+            else:
+                v = chip.peek(a) if space else chip.mem[chip.u[0].pc if chip.u[0].run else a & 127]
+                fifo = space and a >> 4 < 4 and a & 15 == R_FIFO and v >> 15
+                s.tick(16 * bit - bit // 2 - 1, progrd=not space)
+                s.tick(1, pop=a if fifo else None, progrd=not space)
+                s.tick(bit // 2, progrd=not space)
+                rx[2 + 2 * k], rx[3 + 2 * k] = v >> 8, v & 255
+        s.tick(bit // 2 + s.ovh)
+        return rx
+
+
+def driver(host):
+    m = types.ModuleType("machine")
+    class Pin:
+        OUT = 1
+        def __init__(self, n, mode=None, value=None): pass
+        def __call__(self, v=None): return 1
+    class SPI:
+        def __init__(self, *a, **k): pass
+        def write_readinto(self, out, buf): buf[:] = host.frame(bytes(out))
+    m.Pin, m.SPI = Pin, SPI
+    sys.modules["machine"] = m
+    spec = importlib.util.spec_from_file_location("lyrebird", ROOT / "host" / "lyrebird.py")
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    class T:
+        ticks_ms = staticmethod(lambda: host.b.chip.cycle * 1000 // CLK)
+        ticks_diff = staticmethod(lambda a, b: a - b)
+        sleep_ms = staticmethod(lambda ms: host.tick(ms * CLK // 1000))
+    mod.time = T
+    sys.modules["lyrebird"] = mod                              # the demo code says "import lyrebird"
+    return mod
+
+
+def main():
+    blocks = re.findall(r"```python\n(.*?)```", (ROOT / "fpga" / "README.md").read_text(), re.S)
+    assert len(blocks) == 3, "fpga/README.md should have three demo blocks"
+    os.chdir(tempfile.mkdtemp())
+    for n in ("uart_tx", "ws2812", "i2c_ctrl"):
+        Path(f"{n}.hex").write_text("".join(f"{w:04x}\n" for w in assemble((ROOT / "fw" / f"{n}.s").read_text())[0]))
+    uart, led = UartMon(("uo", 4), 234), Ws2812Mon(("uo", 7), thr=16, latch=round(50e-6 * CLK))
+    e4, e7 = Edges(("uo", 4)), Edges(("uo", 7))
+    tgt, tm = I2cTarget(("uio", 6), ("uio", 7), 0x50), I2cTiming(("uio", 6), ("uio", 7), CLK, "sm")
+    b = Bench(uart, led, e4, e7, tgt, tm)
+    host = Host(b)
+    host.tick(200)
+    ns = {"lyrebird": driver(host)}
+
+    exec(blocks[0], ns)                                         # 1. UART to the PC
+    host.tick(234 * 10 * 8)
+    assert bytes(uart.bytes) == b"hello from Lyrebird\r\n" and uart.exact and not uart.errors
+    print("demo 1: UART message exact at 234 clocks per bit")
+
+    n4 = e4.n
+    exec(blocks[1], ns)                                         # 2. RGB LED
+    host.tick(round(700e-6 * CLK))
+    assert [f.hex() for f in led.frames] == ["100000"], led.frames
+    assert e4.n == n4 and b.pads.get(("uo", 4)) == 1, "the PC serial line must stay idle high"
+    print("demo 2: one 24-bit LED frame; the serial line stayed idle")
+
+    n4, n7, ly = e4.n, e7.n, ns["ly"]
+    exec(blocks[2], ns)                                         # 3. I2C
+    def i2c(cmd, data=None):
+        ly.send(0, bytes([cmd] + ([] if data is None else [data])))
+        return (ly.recv(0, 1, timeout_ms=50) or [None])[0]
+    r = [i2c(1, 0xA0), i2c(0, 0x10), i2c(0, 0xDE), i2c(16, 0xAD), i2c(1, 0xA0), i2c(0, 0x10), i2c(1, 0xA1), i2c(4), i2c(4 | 8 | 16)]
+    host.tick(round(700e-6 * CLK))
+    assert r == [0, 0, 0, 0, 0, 0, 0, 0xDE, 0xAD] and tgt.mem == {0x10: 0xDE, 0x11: 0xAD} and not tm.bad, (r, tm.bad[:2])
+    assert e4.n == n4 and e7.n == n7, "I2C must not leak onto the serial line or the LED pin"
+    print("demo 3: I2C write and read back, timing within the Standard-mode minimums, no leak to other pins")
+
+    ns2 = {"lyrebird": driver(host)}                            # a restarted host starts clean
+    exec(blocks[0], ns2)
+    host.tick(234 * 10 * 8)
+    assert bytes(uart.bytes[-21:]) == b"hello from Lyrebird\r\n"
+    print("demo 1 again after a host restart: ok")
+
+
+if __name__ == "__main__":
+    main()

@@ -91,8 +91,8 @@ FIFO empty / full.
 ### Events (`wait`)
 
 An event is `src.type` with type `lo`, `hi`, `fall` or `rise`, for example `in0.fall` or
-`tick.hi`. Encoding: `{src[2:0], type[1:0]}`. Edges are seen only while the engine is waiting
-(the comparison is between this clock and the previous one). If both events fire on the same
+`tick.hi`. Encoding: `{src[2:0], type[1:0]}`. An edge is the pin differing from its value one
+engine clock earlier, so it is seen only if the engine is at the `wait` on that clock. If both events fire on the same
 clock, A wins and `C = 0`. Every `wait` writes `C`, including the one-event form (which
 leaves `C = 0`), so test a flag *before* waiting if the branch needs it.
 
@@ -129,6 +129,30 @@ Operand bits: `[10]` direction (1 = msb first), `[9:8]` register, `[7]` w16, `[6
 Full-duplex SPI needs one register: `sho ..., ns` presents `r[7]`, then `shi ..., msb` shifts
 the reply in at the bottom while the next bit moves up to `r[7]`.
 
+## Details
+
+Behaviour the sections above leave open. The golden model defines it and the RTL matches.
+
+* Branch targets are 7 bits; the program counter wraps at 128.
+* `C` is written by compares, `tst`, shifts, `lfsr`, `pull`/`push` and every `wait`. Loads,
+  moves, pin instructions and branches leave it alone.
+* `@ pld r` reloads the timer with the old `PERIOD`; the new one counts from the next `@`.
+  The same holds for a host write to `PERIOD` on the clock of an `@`.
+* `pull r, nb` on an empty FIFO leaves `r` unchanged (and `C = 0`).
+* `thalf` loads `PERIOD / 2` rounded down. `PERIOD = 0` is legal: every engine clock is a tick.
+* In `sho`/`shi` with a side action on the data slot, the side action wins; `tgl` toggles the
+  old value.
+* Flags: if engines set and clear one flag on the same clock, set wins; set or clear together
+  with toggle gives the value 0 for `setf` + `tglf` and 1 for `clrf` + `tglf`.
+* A host write to `CTRL` replaces the run and reset bits as written; there is no
+  read-modify-write. A single step is one engine clock, not one instruction. Program
+  read-back needs engine 0 stopped.
+* An open-drain slot mapped to a `uo_out` pin (which cannot be released) drives high when
+  its value is 1.
+* Words of program memory that were never written are undefined on the chip. The model
+  reads them as `nop`; load every word a program can reach.
+* The timer and the edge history stand still while an engine is stopped.
+
 ## What blocks, and for how long
 
 | Instruction | Waits for |
@@ -156,11 +180,11 @@ bit:  @ sho   r0, lsb, 0      ; one data bit per tick
         jmp   loop
 ```
 
-UART receiver with start-bit re-phasing (9 words): see `fw/uart_rx.s`.
+UART receiver with start-bit re-phasing (10 words): see `fw/uart_rx.s`.
 SPI controller in all four modes (13 and 12 words): `fw/spi_cpha0.s`, `fw/spi_cpha1.s`.
 Bidirectional pin turnaround (17 words): `fw/turnaround.s`.
-I2C controller with clock stretching (55 words): `fw/i2c_ctrl.s`.
-SPI target (16 words), I2C target (48), 1-Wire controller (34), WS2812 LED driver (8), PS/2
+I2C controller with clock stretching (62 words): `fw/i2c_ctrl.s`.
+SPI target (20 words), I2C target (49), 1-Wire controller (34), WS2812 LED driver (8), PS/2
 receiver (23), Manchester transmitter (10) and clock-recovering receiver (34):
 `fw/spi_target.s`, `fw/i2c_target.s`, `fw/onewire.s`, `fw/ws2812.s`, `fw/ps2_rx.s`,
 `fw/manchester_tx.s`, `fw/manchester_rx.s`.

@@ -4,7 +4,7 @@
 Each mutant is one deliberately planted bug. The suite must fail on every one of them; a
 mutant that survives points at something the tests never look at.
 
-    python3 test/mutate.py            # run all mutants (about 10 minutes)
+    python3 test/mutate.py            # run all mutants (about 30 minutes)
     python3 test/mutate.py 3 7        # run only mutants 3 and 7
 """
 import os, shutil, subprocess, sys, tempfile

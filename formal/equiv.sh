@@ -22,8 +22,11 @@ smt -s $S -i -t 2 build/equiv.smt2           # induction: then forever
 smt -s $S -c -t 8 build/equiv.smt2           # not vacuous
 echo "== a one-line difference must be caught"
 sed 's/cnt       <= ce ? presc : cnt - 8.d1;/cnt       <= ce ? presc : cnt - 8'"'"'d2;/' ../src/lyre_engine.v > build/engine_mut.v
-! cmp -s ../src/lyre_engine.v build/engine_mut.v
+if cmp -s ../src/lyre_engine.v build/engine_mut.v; then echo "mutation did not apply"; exit 1; fi
 miter build/engine_mut.v
 if smt -s $S -t 8 build/equiv.smt2; then echo "difference NOT caught"; exit 1; fi
+if [ "$st" -ne 1 ] || ! printf '%s\n' "$out" | grep -q "Status: FAILED"; then
+  echo "expected a counterexample for the mutation"; exit 1
+fi
 echo "difference caught"
 echo "== equivalent"

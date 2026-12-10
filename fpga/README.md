@@ -43,11 +43,13 @@ The other pins:
 | `uo[0]`, `uo[1]`, `uo[2]`, `uo[5]`, `uo[6]` | 15, 16, 17, 18, 19 | LED0-LED4 (lit while the output is low), also on the header |
 | `ui[4]`, `ui[5]`, `ui[6]` | 29, 30, 31 | header |
 | `ui[7]` | 88 | button S1 |
-| `uio[0]` - `uio[5]` | 41, 42, 48, 49, 52, 53 | header |
+| `uio[0]` - `uio[5]` | 41, 42, 48, 49, 52, 53 | header (52 and 53 are also the HDMI DDC lines) |
 | `uio[6]`, `uio[7]` | 80, 85 | header; I2C SCL and SDA by convention. Shared with the micro-SD slot: leave it empty |
 
-All pins are 3.3 V. Pins 71-76 and 86 are driven by the on-board BL616 and pin 51 is a clock
-input, so nothing is placed there.
+All pins are 3.3 V. Several header pins are shared with on-board connectors, so leave those
+connectors empty: pins 25-31, 41, 42, 48 and 49 go to the RGB-LCD connector, pins 52 and 53
+are the HDMI connector's DDC lines, pins 80 and 85 the micro-SD slot. Pin 51 enables the audio
+amplifier and is not used.
 
 ## First demos
 
@@ -67,18 +69,23 @@ ly.send(0, b"hello from Lyrebird\r\n")
 
 ```python
 # 2. The on-board RGB LED
-ly.wr(lyrebird.CTRL, 0)                    # stop engine 0 (program read-back borrows its port)
+ly.stop(0)                                 # program read-back borrows engine 0's port
 ly.load(lyrebird.read_hex("ws2812.hex"))
-ly.engine(0, period=10, pins={7: 0})       # 0.41 us ticks on uo[7]
-ly.send(0, bytes([0x10, 0x00, 0x00]))      # G, R, B: dim green
+ly.engine(0, period=10, pins={7: 0})       # 0.41 us ticks on uo[7]; engine 0's old pin (uo[4]) is released
+ly.stream(0, bytes([0x10, 0x00, 0x00]))    # G, R, B: dim green, in one host frame
 ```
+
+`send()` polls and writes one byte per host frame: 64 us per byte at the default 1 MHz host
+clock, longer than the LED's 50 us latch time, so the LED would see three separate bytes.
+`stream()` sends the bytes in one frame (16 us per byte). It has no flow control: for a long
+strip the engine must drain the 4-byte FIFO as fast as the host fills it.
 
 ```python
 # 3. An I2C device (EEPROM, sensor module with pull-ups) on pins 80 (SCL) and 85 (SDA)
-ly.wr(lyrebird.CTRL, 0)
+ly.stop(0)
 ly.load(lyrebird.read_hex("i2c_ctrl.hex"))
 ly.engine(0, period=67, ins=(15, 14, 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})   # 98 kHz
-# then push commands as described at the top of fw/i2c_ctrl.s; PERIOD 17 gives Fast mode (360 kHz)
+# then push commands as described at the top of fw/i2c_ctrl.s; PERIOD 17 gives Fast mode (355 kHz)
 ```
 
 The I2C settings for 27 MHz were checked on the golden model with the same wire-timing monitor

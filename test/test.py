@@ -178,6 +178,31 @@ class Env:
         await s.wr(b | R_CTRL, 1)
 
 
+@cocotb.test()
+async def test_two_line_receiver(dut):
+    """Decode MSB-first bytes on two independently driven pulse inputs."""
+    env = await Env(dut).start()
+    for k in (3, 4):
+        env.pads.put(("ui", k), 1)
+    await env.load(assemble(FW("two_line_rx"))[0])
+    await env.setup(0, 0, 0, ins=(3, 4, 0, 0))
+    await env.wait(24)
+    rng = random.Random(7)
+    for byte in range(256):
+        edges = []
+        for bit in range(7, -1, -1):
+            k = 3 + ((byte >> bit) & 1)
+            edges.append((env.n, k))
+            env.pads.put(("ui", k), 0)
+            await env.wait(rng.randint(6, 15))
+            env.pads.put(("ui", k), 1)
+            await env.wait(rng.randint(9, 30))
+        got = await env.pop(0)
+        assert got == byte, (byte, got)
+        if byte == 0xA5:
+            dut._log.info("two-line RX falling edges (stimulus clock, ui pin) %s, FIFO=%02x", edges, got)
+
+
 def rnd(n):
     return [random.randrange(256) for _ in range(n)]
 
@@ -286,7 +311,7 @@ async def test_i2c(dut):
     tm = I2cTiming(("uio", 6), ("uio", 7), 33e6, "fm")
     env = await Env(dut).start(tgt, tm)
     await env.load(assemble(FW("i2c_ctrl"))[0])
-    await env.setup(3, 0, 21, ins=(UIO(7), UIO(6), 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})  # 363 kHz at 33 MHz
+    await env.setup(3, 0, 21, ins=(UIO(7), UIO(6), 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})  # 359 kHz at 33 MHz
 
     async def i2c(cmd, data=None):
         await env.push(3, cmd, *([] if data is None else [data]))
@@ -622,12 +647,53 @@ def sweep_program(groups, n):
 
 
 @cocotb.test()
+async def test_fifo_read_burst(dut):
+    """One read frame, five words from a FIFO that holds three bytes."""
+    env = await Env(dut).start()
+    await env.load(assemble("ldi r0, 0x5A\npush r0\nldi r0, 0xA5\npush r0\nldi r0, 0x3C\npush r0\nhalt")[0])
+    await env.setup(0, 0, 0)
+    await env.wait(20)
+    got = await env.rd(R_FIFO, 5)
+    assert got == [0x805A, 0x80A5, 0x803C, 0, 0], [hex(x) for x in got]
+    assert await env.pop(0) is None
+
+
+@cocotb.test()
+async def test_readback_all(dut):
+    """Every readable register of a halted engine, and the global ones, against the golden model."""
+    env = await Env(dut).start()
+    if env.core is None:
+        return                                               # gate level: no model to compare with
+    await env.load(assemble("ldw r0, 0x1234\nldw r1, 0xABCD\nldw r2, 0x0F0F\nldw r3, 0x8001\ntld r1\nsec\n"
+                            "dirm 15, 5\noutm 15, 3\npull r2\nhalt")[0])
+    await env.setup(1, 0, 0x4321, ins=(3, 3, 3, 3), od=0, oinit=9)
+    await env.push(1, 0x77, 0x88, 0x99, 0xAA, 0xBB)
+    await env.wait(40)
+    bad = []
+    for a in list(range(0x10, 0x1E)) + [0x40 + k for k in range(16)] + [R_FLAGS, R_ID, R_PINS]:
+        if a == 0x10 | R_FIFO: continue
+        mask = 0xFFF8 if a == R_PINS else 0xFFFF            # CS, SCK and MOSI move during the frame
+        got, exp = (await env.rd(a))[0] & mask, env.iss.peek(a) & mask
+        if got != exp: bad.append("reg %#x: rtl=%#x model=%#x" % (a, got, exp))
+    assert not bad, bad
+
+
+@cocotb.test()
+async def test_miso_is_reserved(dut):
+    """PINMAP entry 3 must not be able to take uo_out[3] away from the host port."""
+    env = await Env(dut).start()
+    await env.wr(R_PINMAP + 3, 0x7F)
+    assert await env.rd(R_ID) == [ID]
+
+
+@cocotb.test()
 async def test_random_programs_lockstep(dut):
     """Constrained-random programs on all four engines with random pins and random host FIFO
     traffic. Nothing is checked here except that RTL and golden model never diverge."""
     seed = int(os.environ.get("LYRE_SEED", "1"))
     rounds = int(os.environ.get("LYRE_ROUNDS", "6"))
     env = await Env(dut).start()
+    assert env.core is not None or os.environ.get("GATES") == "yes", "lock-step is off: instance 'core' not found"
     if env.core is None:
         return                                               # gate level: nothing to compare
     env.cov = collections.Counter()

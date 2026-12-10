@@ -23,6 +23,11 @@ jobs:
         shell: bash
         run: pip install -r test/requirements.txt
 
+      - name: Firmware on the golden model, host driver against the model
+        run: |
+          python3 test/test_model.py
+          python3 test/test_quickstart.py
+
       - name: Run tests
         run: |
           cd test

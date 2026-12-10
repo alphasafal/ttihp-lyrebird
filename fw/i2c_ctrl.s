@@ -1,7 +1,7 @@
 ; I2C controller (single master, honours clock stretching).
 ;   out0/in0 = SDA, out1/in1 = SCL, both open-drain: OD = 0b0011, OINIT = 0b0011
 ;   PERIOD = quarter of a bit - 1. At 33 MHz: 82 -> Standard mode, 98 kHz;
-;                                             21 -> Fast mode, 363 kHz.
+;                                             21 -> Fast mode, 359 kHz.
 ;   SCL low lasts two ticks. SCL high lasts two ticks counted from the moment SCL is seen
 ;   high (so a target that stretches the clock still gets a full high phase). START hold,
 ;   repeated-START setup and STOP setup are two ticks each.

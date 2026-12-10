@@ -31,4 +31,7 @@ jobs:
             echo "::warning::hardcaml/generated/lyre_engine_hc.v is not committed yet"
           fi
       - name: Prove the Hardcaml engine equal to src/lyre_engine.v
-        run: sh formal/equiv.sh /tmp/lyre_engine_hc.v | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        run: |
+          set -o pipefail
+          sh formal/equiv.sh /tmp/lyre_engine_hc.v | tee -a "$GITHUB_STEP_SUMMARY"

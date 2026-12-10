@@ -32,7 +32,7 @@ Full documentation: `docs/architecture.md` (design and register map) and `docs/i
 
 ## How to test
 
-1. Reset the chip (`rst_n` low for a few clocks) and supply a clock (33 MHz is the worst-case sign-off; see the repository README).
+1. Reset the chip (`rst_n` low for a few clocks) and supply a clock (33 MHz is the design target, met at every corner after layout; see the repository README).
 2. Talk to the host port: SPI mode 0, MSB first, `ui[0]` = CSn, `ui[1]` = SCK, `ui[2]` = MOSI,
    `uo[3]` = MISO, SCK at most clk/8. A frame is a command byte (bit 7 = write, bit 0 = 1 for
    registers, 0 for program memory), an address byte, then 16-bit words.

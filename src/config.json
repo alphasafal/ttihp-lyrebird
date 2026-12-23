@@ -73,10 +73,10 @@
   "MACROS": {
     "RM_IHPSG13_1P_512x16_c2_bm_bist": {
       "instances": {
-        "core.mem0.sram": { "location": [632.80, 3.78], "orientation": "FS" },
-        "core.mem1.sram": { "location": [902.56, 3.78], "orientation": "FS" },
-        "core.mem2.sram": { "location": [1172.32, 3.78], "orientation": "FS" },
-        "core.mem3.sram": { "location": [1442.08, 3.78], "orientation": "FS" }
+        "core.mem0.sram": { "location": [3.36, 3.78], "orientation": "FS" },
+        "core.mem1.sram": { "location": [452.96, 3.78], "orientation": "FS" },
+        "core.mem2.sram": { "location": [902.56, 3.78], "orientation": "FS" },
+        "core.mem3.sram": { "location": [1352.16, 3.78], "orientation": "FS" }
       },
       "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_512x16_c2_bm_bist.gds"],
       "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_512x16_c2_bm_bist.lef"],
@@ -90,8 +90,6 @@
 
   "//": "No standard cells in the 33 um gaps between the macros (2 x 17 > 33) or in the strip that is left",
   "//": "between the last macro and the right edge: cells there could only be reached around the macros.",
-  "FP_MACRO_HORIZONTAL_HALO": 17,
-  "FP_OBSTRUCTIONS": [[1678.88, 3.78, 1721.28, 205.12]],
 
   "//": "The SRAM has two supply rails (VDD!, VDDARRAY!) and one ground rail (VSS!).",
   "PDN_MACRO_CONNECTIONS": [

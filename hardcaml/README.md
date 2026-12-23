@@ -5,10 +5,11 @@
 same circuit as `src/lyre_engine.v`, and that is proved, not just tested:
 `formal/equiv.sh` gives both engines the same inputs and checks, with Yosys and Z3, that every
 output is equal on every clock. The outputs include every register of the engine (program
-counter, registers, timer, period, flags and the debug bits for the prescaler, event history
-and timing chain), so equal outputs is an inductive invariant: k-induction proves it for every
-input sequence, forever, not just for a bounded number of clocks. As a check on the check, the
-script also plants a one-line difference in the Verilog and requires the proof to fail.
+counter, return address, registers, timer, period, flags and the debug bits for the prescaler,
+the period's fraction, the event history, the timing chain and the memory port), so equal
+outputs is an inductive invariant: k-induction proves it for every input sequence, forever,
+not just for a bounded number of clocks. As a check on the check, the script also plants a
+one-line difference in the Verilog and requires the proof to fail.
 
 The chip is built from `src/lyre_engine.v`, which is what all the other tests, proofs and
 layout runs cover; this proof extends all of that to the Hardcaml engine.
@@ -27,8 +28,8 @@ committed `generated/lyre_engine_hc.v` matches what the OCaml generates.
 
 ## Reading the code
 
-The file follows the Verilog section by section (decode, execute, timer and state), with the
-same signal names, so the two can be read side by side:
+The file follows the Verilog section by section (decode, execute, memory port, timer and
+state), with the same signal names, so the two can be read side by side:
 
 * `I` and `O` are the ports, declared once and turned into Verilog ports by `ppx_hardcaml`.
 * Decode and execute are pure expressions: `case sel ~default [k, v; ...]` is a `case`

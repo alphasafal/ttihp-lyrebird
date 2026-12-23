@@ -34,7 +34,9 @@
 ;          did not last).
 ;
 ;   Not done: error frames and overload frames are not sent (a frame with an error is simply
-;   not acknowledged), and nothing is transmitted except the acknowledge bit. With a
+;   not acknowledged), and nothing is transmitted except the acknowledge bit. A frame goes
+;   to the host once it is acknowledged; an error in the seven bits that end the frame does
+;   not take it back, so a frame its sender repeats for that reason arrives twice. With a
 ;   transceiver, output 0 goes to its TXD as a push-pull pin and in0 of bitl comes from RXD.
         jmp   bitl                   ; word 0
         jmp   crc                    ; word 1

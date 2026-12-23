@@ -677,17 +677,18 @@ def test_can_receiver_drops_what_is_wrong():
     assert b.mem(2, sym["nbad"], 2) == [2, 5]                   # CRC and form; three stuff errors and two false starts
 
 def test_can_receiver_bit_rates_and_senders_off_frequency():
-    """125 kbit/s to 1 Mbit/s at a 40 MHz clock, and senders 1.5% fast and slow (CAN allows
-    1.58% between two nodes). At 1 Mbit/s the sample point has to be earlier (60%) to leave
-    time for the acknowledge, and the tolerance tested is 1%."""
-    for n, at, off in ((80, 0.7, 0.015), (80, 0.7, -0.015), (160, 0.7, 0.015), (320, 0.7, -0.015), (40, 0.6, 0.01), (40, 0.6, -0.01), (40, 0.6, 0)):
+    """125 kbit/s to 1 Mbit/s at a 40 MHz clock, and senders whose bits are up to 2% shorter
+    or 3% longer than the receiver expects (it moves its bit clock on every edge towards
+    dominant; 2.5% shorter and 3.5% longer fail). At 1 Mbit/s the sample point has to be
+    earlier (60%) to leave time for the acknowledge."""
+    for n, at, off in ((80, 0.7, 0.03), (80, 0.7, -0.02), (160, 0.7, 0.015), (320, 0.7, -0.015), (40, 0.6, 0.01), (40, 0.6, -0.01), (40, 0.6, 0)):
         b, node, sym = can_bench(n, n * (1 + off), at)
         frames = CAN_FRAMES if n < 160 else CAN_FRAMES[5:12]
         for f in frames:
             node.send(**f)
         assert can_records(can_run(b, node)) == [can_expect(**f) for f in frames], (n, off)
         assert all(f["acked"] for f in node.frames)
-        can_clean(b, node, n, slack=0.15)                       # the slot is where the receiver's clock puts it
+        can_clean(b, node, n, slack=0.25)                       # the slot is where the receiver's clock puts it
 
 def test_can_receiver_when_the_host_does_not_read():
     """The FIFO fills: the receiver stops taking frames, does not acknowledge what it cannot

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Draw one I2C Fast-mode transfer by fw/i2c_ctrl.s, as simulated on the golden model, with the
-measured START hold, SCL low, SCL high and STOP setup marked (33 MHz clock, PERIOD 21).
+measured START hold, SCL low, SCL high and STOP setup marked (40 MHz clock, PERIOD 26).
 
     python3 tools/wave_i2c.py > docs/img/i2c_fast_mode.svg
 """
@@ -11,7 +11,7 @@ from lyre.isa import *
 from lyre.asm import assemble
 from lyre.models import Bench, I2cTarget
 
-CLK, P = 33e6, 21
+CLK, P = 40e6, 26
 SCL, SDA = ("uio", 6), ("uio", 7)
 b = Bench(I2cTarget(SCL, SDA, 0x50))
 b.load(assemble((Path(__file__).resolve().parent.parent / "fw" / "i2c_ctrl.s").read_text())[0])

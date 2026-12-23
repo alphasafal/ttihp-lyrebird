@@ -277,6 +277,36 @@ async def test_host_port_corner_cases(dut):
         await env.rd(1, 6, space=SP_PROG)
         assert (await env.rd(R_CTRL))[0] >> 7 == 1           # the step happened ...
         assert await env.rd(R_R0) == [0x11]                  # ... and ran address 0, not the word being read
+    # The exact clock: a step is taken on a prescaler tick, and if the host has the memory on
+    # that very clock (or the one after, while the memory reads the instruction again) the step
+    # waits for the next tick. It is not lost and it does not run the word the host asked for.
+    # Each step toggles a pin, so the clock it ran on is visible from outside.
+    class Edges:
+        def __init__(s, pin): s.pin, s.level, s.at = pin, 0, []
+        def step(s, p):
+            if p.get(s.pin) != s.level: s.level ^= 1; s.at.append(p.cycle)
+    tick, seen = 160, Edges(("uo", 4))
+    await env.restart(seen)
+    await env.load(assemble("tgl 0\n" * 200 + ".org 300\n" + "jmp 250\n" * 4)[0])
+    await env.setup(0, 0, 0, presc=tick - 1, pins={4: 0})
+    await env.wr(R_CTRL, 2); await env.wr(R_CTRL, 0)         # reset, stopped, PC = 0
+    seen.at.clear()
+    await env.wr(R_CTRL, 4)
+    await env.wait(tick + 8)
+    grid, steps, held = seen.at[0], 1, []                    # one step has run: this is where the ticks are
+    for phase in range(68, 90):                              # the read's first access lands on a tick at 78
+        await env.until(lambda: (env.pads.cycle - grid) % tick == phase)
+        await env.wr(R_CTRL, 4)
+        end = env.pads.cycle
+        await env.rd(maddr(0, 300), 1, space=SP_PROG)
+        await env.wait(tick)
+        steps += 1
+        assert len(seen.at) == steps, f"phase {phase}: the step was lost"
+        if seen.at[-1] - end > tick:
+            held.append(phase)
+    dut._log.info(f"steps held back by a read-back: at phases {held}")
+    assert (await env.rd(R_CTRL))[0] >> 7 == steps           # every step ran one 'tgl', never the word being read
+    assert len(held) == 2, held                              # the memory access and the clock after it
     await env.load(assemble("ldi r0, 0x5A\npush r0\nldi r0, 0xA5\npush r0\nhalt")[0])
     await env.setup(0, 0, 0)
     await env.wait(20)
@@ -542,6 +572,18 @@ async def test_deadline_monitor_and_debug(dut):
     await env.wait(4)
     ctrl = (await env.rd(R_CTRL))[0]
     assert ctrl >> 7 == 6 and not ctrl & 1, "HALT must stop the engine after itself"
+    # Loads and stores, single-stepped: each takes one step (its second clock passes by itself
+    # while the engine is stopped), and the loaded word arrives although the engine does not run.
+    image, sym = assemble("ldi r1, d\n ldm r0, [r1]+\n stm r0, [r1]\n ldm r2, [r1]\n halt\nd: .word 0x5AC3\n .word 0\n .word 0")
+    await env.load(image)                                    # (the last word is there because a host read fetches one ahead)
+    await env.wr(R_CTRL, 2)
+    await env.wr(R_CTRL, 0)
+    seen = []
+    for _ in range(4):
+        await env.wr(R_CTRL, 4)
+        seen.append(((await env.rd(R_CTRL))[0] >> 7, (await env.rd(R_R0))[0], (await env.rd(R_R0 + 2))[0]))
+    assert seen == [(1, 0, 0), (2, 0x5AC3, 0), (3, 0x5AC3, 0), (4, 0x5AC3, 0x5AC3)], seen
+    assert await env.rd(maddr(0, sym["d"] + 1), 1, space=SP_PROG) == [0x5AC3]
 
 
 @cocotb.test()
@@ -619,6 +661,30 @@ async def test_host_races(dut):
     await env.wr(R_CTRL, 4)
     await env.wait(4)
     assert (await env.rd(R_R0 + 3))[0] == 0xA5
+
+    # 5. The host writes a byte into a full FIFO on the very clock the engine takes one out.
+    #    The FIFO was full when the byte came, so it is refused and the overflow bit says so.
+    #    A pin tells the engine when to pull; moving it a clock at a time puts the pull before,
+    #    on and after the clock of the write.
+    await env.restart()
+    await env.load(assemble("top: wait in0.rise\n pull r0, nb\n jmp top")[0])
+    await env.setup(0, 0, 0, ins=(UI(4), 0, 0, 0))
+    await env.push(0, *range(FIFO_DEPTH))
+    seen = []
+    for d in range(64 * env.half - 6, 64 * env.half + 8):
+        job = cocotb.start_soon(env.push(0, 0xEE))
+        await env.wait(d)
+        env.pads.put(("ui", 4), 1)
+        await job
+        env.pads.put(("ui", 4), 0)
+        st = (await env.rd(R_FSTAT))[0]
+        seen.append((st & 31, st >> 14 & 1))                 # bytes waiting, overflow
+        await env.wr(R_FSTAT, TX_OVF)
+        if st & 31 < FIFO_DEPTH:
+            await env.push(0, 0x77)                          # full again for the next round
+    dut._log.info(f"write into a full FIFO against a pull, (bytes waiting, overflow) per clock of delay: {seen}")
+    assert set(seen) == {(FIFO_DEPTH, 0), (FIFO_DEPTH - 1, 1)}, seen      # never both a byte kept and one refused
+    assert seen == sorted(seen, reverse=True), seen          # pull first: kept; from the same clock on: refused
 
 
 # ---------------------------------------------------------------- functional coverage
@@ -893,6 +959,20 @@ async def test_fifo_depth_and_overflow(dut):
     assert await env.recv(0, FIFO_DEPTH) == list(range(20, 20 - FIFO_DEPTH, -1))
     assert await env.recv(0, FIFO_DEPTH) == data[:FIFO_DEPTH]     # and then the host's own bytes come back
     assert (await env.rd(R_FSTAT))[0] == 0 and await env.pop(0) is None
+
+    # The host clears the overflow bit on the very clock another byte is lost: the new loss
+    # must be remembered. The engine loses one byte per period and the host's write takes one
+    # clock less than that, so the write lands on every clock of the period in turn.
+    await env.restart()
+    frame = 67 * env.half                                     # clocks one register write takes
+    await env.load(assemble("ldi r1, 16\nfill: push r0, nb\n djnz r1, fill\ntop: @ push r0, nb\n jmp top")[0])
+    await env.setup(0, 0, frame)
+    for _ in range(frame + 12):
+        await env.wr(R_FSTAT, RX_OVF)
+    await env.wr(R_CTRL, 0)                                   # stop losing bytes, then the bit can be cleared for good
+    assert (await env.rd(R_FSTAT))[0] >> 8 & 31 == FIFO_DEPTH
+    await env.wr(R_FSTAT, RX_OVF)
+    assert (await env.rd(R_FSTAT))[0] == FIFO_DEPTH << 8
 
 
 @cocotb.test()

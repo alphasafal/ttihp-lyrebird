@@ -18,7 +18,7 @@ mkdir -p build build/once
 # run yosys-smtbmc; print its verdict; succeed only if it exited 0 and reported PASSED
 smt() {
   if out=$(yosys-smtbmc "$@" 2>&1); then st=0; else st=$?; fi
-  echo "$out" | grep -E "Status:|Reached cover|Unreached cover" | tail -6
+  echo "$out" | grep -E "Status:|Reached cover|Unreached cover" | tail -12
   [ "$st" -eq 0 ] && echo "$out" | grep -q "Status: PASSED" && ! echo "$out" | grep -q "Unreached cover"
 }
 # succeed only if the solver itself reported a failed property (a crash is not a catch)

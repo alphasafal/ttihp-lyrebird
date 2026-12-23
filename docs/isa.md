@@ -203,8 +203,10 @@ Behaviour the sections above leave open. The golden model defines it and the RTL
 * Flags: if engines set and clear one flag on the same clock, set wins; set or clear together
   with toggle gives the value 0 for `setf` + `tglf` and 1 for `clrf` + `tglf`.
 * A host write to `CTRL` replaces the run and reset bits as written; there is no
-  read-modify-write. A single step is one engine clock, not one instruction: a load or store
-  takes two steps.
+  read-modify-write. A single step is one engine clock. A load or store needs one step: its
+  second clock, in which nothing executes, passes by itself before the next step can come.
+  A step that comes due on a clock in which the host has the engine's memory is taken on the
+  next engine clock instead.
 * An open-drain slot mapped to a `uo_out` pin (which cannot be released) drives high when
   its value is 1.
 * Words of memory that were never written are undefined on the chip (an SRAM powers up with

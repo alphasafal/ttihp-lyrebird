@@ -146,8 +146,10 @@ There are three ways for an `@` to be late, and they are checked differently:
 
 One more case is not a deadline at all: a receiver that resynchronises with
 `wait in.edge, tick.hi` starts a fresh chain at every wait, so neither check applies to it.
-Its bit spacing is `PERIOD + 1` plus the instructions executed between the wait and the next
-`@`, and it has to be counted by hand. The assembler's "fastest tick" line means nothing for
+When such a wait ends on the tick, the next `@` runs after the wait's own clock and the
+instructions in between and restarts the timer there, so the bit spacing is `PERIOD + 2` plus
+those instructions (`wait`, `jc`, `@`: `PERIOD + 3`). The assembler prints the number for each
+such wait. The assembler's "fastest tick" line means nothing for
 such a program, nor for one without any `@`. A pinned `wait` for an edge fires only if the
 edge falls on a clock where the timer is already zero; pin a level, not an edge.
 

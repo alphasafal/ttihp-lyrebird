@@ -285,8 +285,9 @@ def unchecked(words, base=0):
     * a blocking pull/push between two '@': the chain ends there, so the grid across it is
       kept only if the FIFO is ready and PERIOD is at least the bound given;
     * a wait with a timer event (`tick`) followed by an '@': when the wait ends on the tick,
-      that '@' runs after the instructions in between, not on the tick, and reloads the timer
-      there, so the spacing is PERIOD + 1 plus those instructions."""
+      that '@' runs after the wait's own clock and the instructions in between, not on the
+      tick, and reloads the timer there, so the spacing is PERIOD + 2 plus those instructions.
+      (A pinned wait is itself the '@' that restarts the timer: it changes no spacing.)"""
     notes, n = [], len(words)
     if not any(w >> 15 for w in words):
         return ["no '@' instruction: nothing in this program is timed by the bit clock"]
@@ -307,10 +308,10 @@ def unchecked(words, base=0):
     for i, w in enumerate(words):
         if w >> 11 & 15 == OP["WAIT"] and 4 in (w >> 7 & 7, w >> 2 & 7):
             g = [x for k in (_succ(base + i, w) or []) if (x := gap(k, frozenset())) is not None]
-            if g and min(g) + (w >> 15) > 0:
-                notes.append(f"the wait at {base + i} can end on the tick; the next '@' then runs {min(g)} instruction"
-                             f"{'s' * (min(g) != 1)} after the tick and restarts the timer there: spacing PERIOD + 1 + {min(g)},"
-                             " to be counted by hand")
+            if g and not w >> 15:
+                notes.append(f"the wait at {base + i} can end on the tick; the next '@' then runs {min(g) + 1} clock"
+                             f"{'s' * (min(g) > 0)} after the tick and restarts the timer there: spacing PERIOD + {min(g) + 2},"
+                             " not PERIOD + 1")
     return notes
 
 def pinned_blocking(words, base=0):

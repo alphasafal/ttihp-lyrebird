@@ -5,7 +5,8 @@ The same device models and the same firmware are used again on the RTL in test.p
 import os, random, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 from lyre.isa import *
-from lyre.asm import assemble, link, min_period
+import re
+from lyre.asm import assemble, link, min_period, unchecked
 from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon, BusPads, SwdTarget
 from lyre import eth
 from lyre.usb import UsbPort, UsbHost, Stall, data as usb_data
@@ -698,6 +699,24 @@ def test_deadline_analysis_matches_hardware_monitor():
         setup(b, 0, 0, period)
         b.tick(100)
         assert b.chip.u[0].late == late
+
+def test_spacing_after_a_wait_that_ends_on_the_tick():
+    """A receiver that waits for "an edge or the tick" restarts the timer at the next '@', which
+    is not on the tick. The assembler states the spacing this gives; the model must agree."""
+    for body, extra in (("", 2), (" jc s\n tld r1\ns:", 3), (" nop\n nop\n", 4)):
+        words = assemble("ldi r1, 9\na: wait in0.fall, tick.hi\n" + body + " @ shi r0, msb, 0, tgl 1\n jmp a")[0]
+        (note,) = unchecked(words)
+        assert int(re.search(r"PERIOD \+ (\d+),", note)[1]) == extra
+        b = Bench()
+        b.load(words, eng=0)
+        setup(b, 0, 0, 40, pins={4: 1})
+        seen, level = [], 0
+        for i in range(400):
+            b.tick()
+            if b.pads.get(("uo", 4)) != level:
+                level ^= 1; seen.append(i)
+        assert {y - x for x, y in zip(seen, seen[1:])} == {40 + extra}
+    assert not unchecked(assemble("a: @ wait in0.fall, tick.hi\n @ tgl 1\n jmp a")[0])      # a pinned wait is on the grid
 
 if __name__ == "__main__":
     for k, v in list(globals().items()):

@@ -1,6 +1,7 @@
 # Lyrebird instruction set
 
-Every instruction is one 16-bit word and takes exactly one engine clock.
+Every instruction is one 16-bit word. An instruction takes one engine clock, with one
+exception: a load or store (`ldm`, `stm`) takes two.
 
 ```
  15   14..11   10..0
@@ -19,8 +20,9 @@ it; otherwise the instruction runs as soon as it is ready, late (see "Deadlines"
 `architecture.md`). `T` stops at zero; it does not reload by itself.
 
 Each engine has four 16-bit registers `r0`-`r3`, a 1-bit flag `C`, four input slots
-`in0`-`in3`, four output slots `0`-`3` (each with a value and a direction bit), a program
-counter, the timer `T`, and two 4-byte FIFOs to the host.
+`in0`-`in3`, four output slots `0`-`3` (each with a value and a direction bit), a 9-bit
+program counter, a return address `LINK`, the timer `T`, two 16-byte FIFOs to the host, and a
+memory of 512 words of its own that holds its program and its data.
 
 ## Assembler syntax
 
@@ -29,8 +31,14 @@ counter, the timer `T`, and two 4-byte FIFOs to the host.
 .equ NAME, expression        ; constant (integers, + - * // << >> & | ^ ~, earlier names)
 label:  mnemonic operands    ; free-running instruction
       @ mnemonic operands    ; pinned to the next timer tick
-        .word expression     ; raw 16-bit word
+        .word expression     ; raw 16-bit word (a constant, a table entry, a variable)
+        .org  expression     ; continue at a later address; the words in between are 0
 ```
+
+The memory is in two pages of 256 words. `jmp`, `call` and `djnz` reach any address;
+the conditional branches (`jz`, `jnz`, `jhi`, `jlo`, `jc`, `jnc`) reach only the page they
+are in, and the assembler refuses one that would leave it (use the opposite condition
+around a `jmp`).
 
 ## Instructions
 
@@ -48,11 +56,14 @@ label:  mnemonic operands    ; free-running instruction
 | `trd r` | `r = T` (measure time) | 0 | `[10:8]=5, [1:0]=r` |
 | `inp r` | `r = {in3, in2, in1, in0}` | 0 | `[10:8]=6, [1:0]=r` |
 | `clc` / `sec` | `C = 0` / `C = 1` | 0 | `[10:8]=7, [0]=value` |
-| `jmp L` | jump | 1 | `[7:0]=L` |
-| `djnz r, L` | `r = r - 1`; jump if the result is not zero | 2 | `[9:8]=r, [7:0]=L` |
-| `jz r, L` / `jnz r, L` | jump if `r` is / is not zero | 3 | `[10]=nz, [9:8]=r, [7:0]=L` |
-| `jhi src, L` | jump if `src` is 1 | 4 | `[10:8]=src, [7:0]=L` |
-| `jlo src, L` | jump if `src` is 0 | 5 | `[10:8]=src, [7:0]=L` |
+| `jmp L` | jump | 1 | `[10:9]=0, [8:0]=L` |
+| `call L` | `LINK` = address of the next instruction; jump | 1 | `[10:9]=1, [8:0]=L` |
+| `ret` | jump to `LINK` | 1 | `[10:9]=2` |
+| `jmpr r` | jump to the address in `r` (low 9 bits): jump tables | 1 | `[10:9]=3, [1:0]=r` |
+| `djnz r, L` | `r = r - 1`; jump if the result is not zero | 2 | `[10]=L[8], [9:8]=r, [7:0]=L[7:0]` |
+| `jz r, L` / `jnz r, L` | jump if `r` is / is not zero (same page) | 3 | `[10]=nz, [9:8]=r, [7:0]=L` |
+| `jhi src, L` | jump if `src` is 1 (same page) | 4 | `[10:8]=src, [7:0]=L` |
+| `jlo src, L` | jump if `src` is 0 (same page) | 5 | `[10:8]=src, [7:0]=L` |
 | `jc L` / `jnc L` | same as `jhi c, L` / `jlo c, L` | 4 / 5 | |
 | `ldi r, n` | `r = n` (0..255) | 6 | `[10]=0, [9:8]=r, [7:0]=n` |
 | `ldih r, n` | high byte of `r` = n | 6 | `[10]=1, [9:8]=r, [7:0]=n` |
@@ -80,13 +91,52 @@ label:  mnemonic operands    ; free-running instruction
 | `sho r, msb\|lsb, k [, w16][, ns][, set\|clr\|tgl j]` | shift one bit of `r` out to slot k | 11 | below |
 | `shi r, msb\|lsb, k [, w16][, ns][, set\|clr\|tgl j]` | shift input slot k into `r` | 12 | below |
 | `tst k` | `C` = input slot k (a `shi` with `ns`) | 12 | |
-| `pull r [, nb]` | `r` = next byte from the host; blocks unless `nb` | 13 | `[10]=0, [9:8]=r, [0]=nb` |
-| `push r [, nb]` | send the low byte of `r` to the host; blocks unless `nb` | 13 | `[10]=1, [9:8]=r, [0]=nb` |
+| `pull r [, nb]` | `r` = next byte from the host; blocks unless `nb` | 13 | `[10]=0, [9:8]=r, [1]=0, [0]=nb` |
+| `take r [, nb]` | `r` = next byte the engine before this one pushed; blocks unless `nb` | 13 | `[10]=0, [9:8]=r, [1]=1, [0]=nb` |
+| `push r [, nb]` | put the low byte of `r` in the output FIFO; blocks unless `nb` | 13 | `[10]=1, [9:8]=r, [0]=nb` |
 | `clrf n` / `setf n` / `tglf n` | clear / set / toggle shared flag n (0..7) | 14 | `[9:8]=0/1/2, [2:0]=n` |
-| (reserved) | executes as `nop`; do not use | 15 | |
+| `ldm rd, [ra]` / `ldm rd, [ra]+` | `rd` = memory word at the address in `ra`; with `+`, `ra = ra + 1` | 15 | `[10]=0, [9:8]=rd, [4]=+, [1:0]=ra` |
+| `stm rs, [ra]` / `stm rs, [ra]+` | memory word at the address in `ra` = `rs`; with `+`, `ra = ra + 1` | 15 | `[10]=1, [9:8]=rs, [4]=+, [1:0]=ra` |
 
-`pull`/`push` set `C = 1` when a byte moved and `C = 0` when the non-blocking form found the
-FIFO empty / full.
+`pull`, `take` and `push` set `C = 1` when a byte moved and `C = 0` when the non-blocking form
+found the FIFO empty / full. A non-blocking `push` that finds the FIFO full loses its byte and
+sets the engine's overflow bit in `FSTAT`.
+
+### Memory (`ldm`, `stm`)
+
+Program and data share the engine's 512 words: a table, a packet buffer or a variable is a
+`.word` next to the code, and a program can write to any word, its own instructions included.
+Addresses are the low 9 bits of the address register.
+
+The memory has one port, so a load or store takes two clocks: one for the access, and one in
+which the memory reads the next instruction again. In that second clock nothing executes, but
+time passes: the timer counts and a tick can come due. `ldm` delivers its word at the end of
+the second clock. Count a load or store as two instructions when you fit code between two `@`
+(the assembler does).
+
+```
+        ldi   r1, table       ; r1 = address of the table
+        ldm   r0, [r1]+       ; r0 = table[0], r1 moves on
+        ...
+table:  .word 0x1234
+        .word 0x5678
+```
+
+### Calls
+
+`call L` remembers the address after itself in `LINK` and `ret` jumps there. There is one
+`LINK` and no stack: a subroutine that calls another must save the first return address
+itself (the host can read `LINK`, a program cannot, so in practice subroutines are one level
+deep). `jmpr r` jumps to a computed address, which is how a dispatch table is written.
+
+### Engine to engine (`take`)
+
+The four engines form a ring: engine 1 can `take` the bytes engine 0 pushes, engine 2 those
+of engine 1, engine 3 those of engine 2, and engine 0 those of engine 3. The bytes come out
+of the same 16-byte output FIFO the host reads, so a byte goes to whoever removes it first;
+a program whose output feeds the next engine should not also be read by the host. This makes
+the engines stages of a pipeline: one receives bits, the next checks or converts bytes, the
+third sends (`fw/usb_*.s`, `fw/eth_tx.s`).
 
 ### Events (`wait`)
 
@@ -133,7 +183,15 @@ the reply in at the bottom while the next bit moves up to `r[7]`.
 
 Behaviour the sections above leave open. The golden model defines it and the RTL matches.
 
-* Branch targets are 7 bits; the program counter wraps at 128.
+* The program counter wraps from 511 to 0. A conditional branch in the last word of page 0
+  (address 255) still targets page 0.
+* `ldm rd, [ra]+` with `rd` = `ra`: the loaded word wins. `ret` before any `call` jumps to 0.
+* A load or store with `@` waits for the tick like any pinned instruction; the access then
+  takes its two clocks. A pinned instruction that comes due in the second clock of a load or
+  store runs one clock late, and `LATE` records it if it is on a chain.
+* The host can read and write an engine's memory while the engine runs. Each word costs the
+  engine two clocks, in which time passes but nothing executes (`docs/architecture.md`,
+  "Host port").
 * `C` is written by compares, `tst`, shifts, `lfsr`, `pull`/`push` and every `wait`. Loads,
   moves, pin instructions and branches leave it alone.
 * `@ pld r` reloads the timer with the old `PERIOD`; the new one counts from the next `@`.
@@ -145,12 +203,13 @@ Behaviour the sections above leave open. The golden model defines it and the RTL
 * Flags: if engines set and clear one flag on the same clock, set wins; set or clear together
   with toggle gives the value 0 for `setf` + `tglf` and 1 for `clrf` + `tglf`.
 * A host write to `CTRL` replaces the run and reset bits as written; there is no
-  read-modify-write. A single step is one engine clock, not one instruction. Program
-  read-back needs engine 0 stopped.
+  read-modify-write. A single step is one engine clock, not one instruction: a load or store
+  takes two steps.
 * An open-drain slot mapped to a `uo_out` pin (which cannot be released) drives high when
   its value is 1.
-* Words of program memory that were never written are undefined on the chip. The model
-  reads them as `nop`; load every word a program can reach.
+* Words of memory that were never written are undefined on the chip (an SRAM powers up with
+  anything in it). The model reads them as 0, which is `nop`; load every word a program can
+  reach or read.
 * The timer and the edge history stand still while an engine is stopped.
 
 ## What blocks, and for how long
@@ -159,11 +218,19 @@ Behaviour the sections above leave open. The golden model defines it and the RTL
 |---|---|
 | any instruction with `@` | the timer `T` to reach zero |
 | `wait` | one of its two events |
-| `pull` / `push` without `nb` | data from / room towards the host |
+| `pull` / `take` / `push` without `nb` | a byte from the host / from the engine before / room in the output FIFO |
 
-Everything else always completes in the clock it starts. An engine with a prescaler
+Everything else completes in the clock it starts (`ldm` and `stm` in two). An engine with a prescaler
 (`PRESC = n`) sees one engine clock every `n + 1` chip clocks; all of the above is then in
 engine clocks.
+
+## Fractional periods
+
+`PERIOD` counts whole clocks. `FRAC` (the high byte of the `PRESC` register) adds a fraction
+in 1/256 of a clock: every pinned instruction adds `FRAC` to an 8-bit accumulator, and when
+it overflows that period is one clock longer. The average period is `PERIOD + 1 + FRAC/256`
+clocks, with no edge more than one clock from the ideal grid. Low-speed USB at 40 MHz is
+26.67 clocks per bit: `PERIOD` 25, `FRAC` 171. `thalf` and `tld` do not use the fraction.
 
 ## Examples
 
@@ -188,6 +255,9 @@ SPI target (20 words), I2C target (55), 1-Wire controller (34), WS2812 LED drive
 receiver (23), Manchester transmitter (10) and clock-recovering receiver (34):
 `fw/spi_target.s`, `fw/i2c_target.s`, `fw/onewire.s`, `fw/ws2812.s`, `fw/ps2_rx.s`,
 `fw/manchester_tx.s`, `fw/manchester_rx.s`.
+A low-speed USB keyboard on all four engines (73 + 487 + 63 + 21 words): `fw/usb_rx.s`,
+`fw/usb_dev.s`, `fw/usb_tx.s`, `fw/usb_crc.s`. A 10BASE-T transmitter on two (129 words):
+`fw/eth_tx.s`.
 
 CRC-16 (USB polynomial, reflected 0xA001) over the bits being shifted in, one instruction per
 bit on top of the receive loop:

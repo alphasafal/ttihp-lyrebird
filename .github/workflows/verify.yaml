@@ -3,13 +3,17 @@ name: verify
 # jobs are the record for those numbers.
 on:
   push:
-    branches: [main]
-    paths: ["src/**", "formal/**", "fw/uart_tx.s", "test/test.py", "test/mutate.py", "tools/lyre/**", ".github/workflows/verify.yaml"]
+    branches: [main, v2]
+    paths: ["src/**.v", "formal/**", "fw/uart_tx.s", "test/test.py", "test/mutate.py", "tools/lyre/**", ".github/workflows/verify.yaml"]
   workflow_dispatch:
 jobs:
   formal:
     runs-on: ubuntu-26.04
-    timeout-minutes: 240
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [engine, firmware]
     steps:
       - uses: actions/checkout@v7
       - name: Install Yosys and Z3
@@ -18,12 +22,12 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          sh formal/run.sh 2>&1 | tee formal.log
+          sh formal/run.sh ${{ matrix.part }} 2>&1 | tee formal.log
           { echo '```'; cat formal.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: formal-log
+          name: formal-log-${{ matrix.part }}
           path: formal.log
           if-no-files-found: error
 
@@ -38,12 +42,18 @@ jobs:
         # SYNCASYNCNET: the synchronised reset is used as an asynchronous reset by design.
         run: |
           verilator --version
-          verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-SYNCASYNCNET --top-module tt_um_alphasafal_lyrebird \
-            src/project.v src/lyre_top.v src/lyre_host.v src/lyre_unit.v src/lyre_engine.v src/lyre_fifo.v
+          for mem in "" "-DLYRE_GENERIC_MEM"; do       # with the SRAM macro (a black box), and with the generic memory of the FPGA build
+            verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-SYNCASYNCNET $mem --top-module tt_um_alphasafal_lyrebird \
+              src/project.v src/lyre_top.v src/lyre_host.v src/lyre_unit.v src/lyre_engine.v src/lyre_fifo.v src/lyre_mem.v src/sram_bb.v
+          done
 
   mutation:
     runs-on: ubuntu-26.04
     timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v7
       - name: Install iverilog
@@ -56,11 +66,11 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python3 test/mutate.py 2>&1 | tee mutation.log
+          python3 test/mutate.py --shard ${{ matrix.shard }}/4 2>&1 | tee mutation.log
           { echo '```'; cat mutation.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: mutation-log
+          name: mutation-log-${{ matrix.shard }}
           path: mutation.log
           if-no-files-found: error

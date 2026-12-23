@@ -818,6 +818,25 @@ async def test_memory_calls_and_pages(dut):
     await env.wait(600)
     assert a != await env.rd(maddr(0, 64), 16, space=SP_PROG)
 
+    # What the host's access to a memory costs the engine that owns it: two clocks for every
+    # word written, two for every word read and two more for the word a read fetches ahead.
+    # Measured with a loop that counts once every two clocks.
+    await env.restart()
+    await env.load(assemble("top: addi r0, 1\n jmp top")[0])
+    await env.setup(0, 0, 0)
+
+    async def counted(action):
+        before = (await env.rd(R_R0))[0]
+        await action()
+        return ((await env.rd(R_R0))[0] - before) & 0xFFFF
+    n = 6
+    await env.wr(maddr(0, 400), *rnd16(n + 1), space=SP_PROG)      # the read below also fetches the word after its last
+    free = await counted(lambda: env.wr(R_PINMAP + 7, *([0] * n)))                   # a frame as long, not to a memory
+    wrote = await counted(lambda: env.wr(maddr(0, 400), *rnd16(n), space=SP_PROG))
+    read = await counted(lambda: env.rd(maddr(0, 400), n, space=SP_PROG))
+    other = await counted(lambda: env.wr(maddr(1, 400), *rnd16(n), space=SP_PROG))   # another engine's memory
+    assert (free - wrote, free - read, free - other) == (n, n + 1, 0), (free, wrote, read, other)
+
 
 class EdgeTimes:
     """Clock numbers at which a pin changes."""
@@ -956,6 +975,25 @@ async def test_engine_to_engine_bytes(dut):
     while (v := await env.pop(1)) is not None:
         tail.append(v)
     assert tail[-1] == 0x51 and (await env.rd(R_FSTAT))[0] == 0
+
+    # The host is reading a byte from a FIFO when an engine takes that same byte: the host's
+    # read had already seen it, so both have it, and the FIFO stays in order afterwards.
+    await env.restart()
+    image, sym = assemble("src: ldi r0, 0x11\n push r0\n wait in0.hi\n ldi r0, 0x22\n push r0\n ldi r0, 0x33\n push r0\n halt\n"
+                          "dst: wait in0.hi\n take r1\n halt")
+    await env.load(image)
+    await env.setup(0, sym["src"], 0, ins=(UI(5), 0, 0, 0))
+    await env.setup(1, sym["dst"], 0, ins=(UI(4), 0, 0, 0))
+
+    async def later(n, pin):
+        await env.wait(n)
+        env.pads.put(pin, 1)
+    cocotb.start_soon(later(170, ("ui", 4)))                # in the middle of the host's read
+    assert await env.pop(0) == 0x11
+    assert (await env.rd(0x10 | R_R0 + 1))[0] == 0x11 and (await env.rd(R_FSTAT))[0] == 0
+    env.pads.put(("ui", 5), 1)
+    await env.wait(20)
+    assert [await env.pop(0), await env.pop(0), await env.pop(0)] == [0x22, 0x33, None]
 
 
 @cocotb.test()

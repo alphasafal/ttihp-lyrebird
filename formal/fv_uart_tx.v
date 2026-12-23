@@ -27,9 +27,11 @@ module fv_uart_tx (
   wire erst  = boot != 3'd3;
 
   `include "uart_tx_rom.vh"
-  wire [6:0] pc;
+  wire [8:0] pc, m_addr;
   wire [3:0] out, oe;
-  wire       tx_pop, late;
+  wire       tx_pop, late, m_we;
+  reg [15:0] ir = 16'd0;                 // the engine's memory: synchronous, holding the program
+  always @(posedge clk) ir <= rom(m_addr);
   reg [1:0]  given = 2'd0, taken = 2'd0; // bytes delivered by the host, bytes pulled by the engine
   wire       have = given != taken;      // the host FIFO
   always @(posedge clk) begin
@@ -38,12 +40,14 @@ module fv_uart_tx (
   end
 
   /* verilator lint_off PINCONNECTEMPTY */
-  lyre_engine #(.AW(7)) dut (
-      .clk(clk), .rst_n(rst_n), .erst(erst), .run(1'b1), .step(1'b0), .hold(1'b0), .clr_late(1'b0),
-      .entry(7'd0), .presc(8'd0), .oinit(4'b0001), .p_we(1'b1), .p_wd(f_period),
-      .ir(rom(pc)), .in(4'd0), .tx_data(taken[0] ? f_b1 : f_b0), .tx_ne(have), .tx_pop(tx_pop),
-      .rx_nf(1'b1), .rx_push(), .rx_data(), .f_clr(), .f_set(), .f_tgl(), .halt(),
-      .pc(pc), .out(out), .oe(oe), .p(), .t(), .regs(), .c(), .late(late), .dbg());
+  lyre_engine dut (
+      .clk(clk), .rst_n(rst_n), .erst(erst), .run(1'b1), .step(1'b0), .hmem(1'b0), .clr_late(1'b0),
+      .entry(9'd0), .presc(8'd0), .frac(8'd0), .oinit(4'b0001), .p_we(1'b1), .p_wd(f_period),
+      .ir(ir), .m_addr(m_addr), .m_we(m_we), .m_wd(), .in(4'd0),
+      .tx_data(taken[0] ? f_b1 : f_b0), .tx_ne(have), .tx_pop(tx_pop),
+      .up_data(8'd0), .up_ne(1'b0), .up_pop(),
+      .rx_nf(1'b1), .rx_push(), .rx_drop(), .rx_data(), .f_clr(), .f_set(), .f_tgl(), .halt(),
+      .pc(pc), .link(), .out(out), .oe(oe), .p(), .t(), .regs(), .c(), .late(late), .dbg());
   /* verilator lint_on PINCONNECTEMPTY */
 
   // ---- an independent description of what a UART frame is
@@ -75,7 +79,8 @@ module fv_uart_tx (
     if (f_start) assert (taken == f_n + 2'd1);       // a frame starts only after its byte was pulled
     assert (f_since <= 16'd10 * (f_period + 16'd1) + `F_SLACK);  // consumed and sent on time
     assert (~late);                                  // no deadline is ever missed
-    assert (oe[0] | pc == 7'd0);                     // the pin is driven from the first instruction on
+    assert (oe[0] | pc == 9'd0);                     // the pin is driven from the first instruction on
+    assert (~m_we);                                  // the program never writes to its memory
     cover (f_n == `F_FRAMES);                        // whole frames are reachable
   end
 endmodule

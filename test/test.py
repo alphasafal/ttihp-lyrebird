@@ -16,7 +16,8 @@ from lyre.isa import *
 from lyre.isa import OPS, MISC, JMP, ALU, SRC, EVT, SACT
 from lyre.asm import assemble, link, min_period
 from lyre.sim import Chip
-from lyre.models import Pads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming
+from lyre.models import Pads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon
+from lyre import eth
 
 from pathlib import Path
 FW = lambda n: (Path(__file__).resolve().parent.parent / "fw" / (n + ".s")).read_text()
@@ -629,7 +630,8 @@ def bins(w, u, pre):
     out += [("direction", "drive")] * bool(u.oe & ~pre[1]) + [("direction", "release")] * bool(~u.oe & pre[1])
     if 2 <= op <= 5: out.append(("branch", OPS[op], "taken" if u.taken else "not taken"))
     if op == 9: out.append(("wait fired", "B" if u.c else "A"))
-    if op == 13 and b & 1: out.append(("fifo nb", "push" if b >> 10 else "pull", "ok" if u.c else "refused"))
+    fifo = "push" if b >> 10 else "take" if b & 2 else "pull"
+    if op == 13 and b & 1: out.append(("fifo nb", fifo, "ok" if u.c else "refused"))
     if op == 0: out.append(("misc", MISC[b >> 8]))
     elif op == 1: out.append(("jump", JMP[b >> 9]))
     elif op == 15: out.append(("mem", "stm" if b >> 10 else "ldm", "[r]+" if b >> 4 & 1 else "[r]"))
@@ -639,7 +641,7 @@ def bins(w, u, pre):
     elif op in (11, 12):
         out.append((OPS[op], "msb" if b >> 10 else "lsb", "w16" if b >> 7 & 1 else "w8",
                     "ns" if b >> 6 & 1 else "shift", SACT[b >> 2 & 3] or "none"))
-    elif op == 13: out.append(("fifo", "push" if b >> 10 else "pull", "nb" if b & 1 else "blocking"))
+    elif op == 13: out.append(("fifo", fifo, "nb" if b & 1 else "blocking"))
     elif op == 14: out.append(("flag", ("clr", "set", "tgl", "rsvd")[b >> 8 & 3]))
     return out
 
@@ -652,13 +654,13 @@ ALL_BINS = set(
     + [("pin", k) for k in ("out", "dir", "tgl", "reg")]
     + [(o, d, w, n, a) for o in ("SHO", "SHI") for d in ("msb", "lsb") for w in ("w16", "w8")
        for n in ("ns", "shift") for a in ("none", "clr", "set", "tgl")]
-    + [("fifo", d, k) for d in ("push", "pull") for k in ("nb", "blocking")]
+    + [("fifo", d, k) for d in ("push", "pull", "take") for k in ("nb", "blocking")]
     + [("flag", k) for k in ("clr", "set", "tgl", "rsvd")]
     + [(f, n) for f in ("tx level", "rx level") for n in range(FIFO_DEPTH + 1)] + [("late", 0), ("late", 1)]
     + [("output", k) for k in ("rise", "fall")] + [("direction", k) for k in ("drive", "release")]
     + [("branch", o, k) for o in ("DJNZ", "JZ", "JHI", "JLO") for k in ("taken", "not taken")]
     + [("wait fired", k) for k in "AB"]
-    + [("fifo nb", d, k) for d in ("push", "pull") for k in ("ok", "refused")])
+    + [("fifo nb", d, k) for d in ("push", "pull", "take") for k in ("ok", "refused")])
 
 
 def random_word(n_words):
@@ -689,7 +691,7 @@ def sweep_groups():
     g += [op(10, k << 8 | random.randrange(256)) for k in range(4)]
     g += [op(9, (src << 2 | random.randrange(4)) << 5 | tick_hi) for src in range(8)]
     g += [op(14, k << 8 | random.randrange(8)) for k in range(4)]
-    g += [op(13, d << 10 | r4() << 8 | 1) for d in (0, 1)]
+    g += [op(13, d << 10 | r4() << 8 | 1) for d in (0, 1)] + [op(13, r4() << 8 | 3)]   # push, pull, take; non-blocking
     # behaviour that depends on state, as short straight-line sequences
     pin = lambda kind, mask, val: 10 << 11 | kind << 8 | mask << 4 | val
     m = random.randrange(1, 16)
@@ -870,6 +872,119 @@ async def test_fifo_depth_and_overflow(dut):
     assert await env.recv(0, FIFO_DEPTH) == list(range(20, 20 - FIFO_DEPTH, -1))
     assert await env.recv(0, FIFO_DEPTH) == data[:FIFO_DEPTH]     # and then the host's own bytes come back
     assert (await env.rd(R_FSTAT))[0] == 0 and await env.pop(0) is None
+
+
+@cocotb.test()
+async def test_engine_to_engine_bytes(dut):
+    """take: an engine reads the bytes the engine before it pushes, so engines can be stages of
+    one job. Here engine 3 -> engine 0 -> engine 1 (the ring wraps), the host at both ends."""
+    env = await Env(dut).start()
+    image, sym = assemble("""
+    first:  pull  r0                 ; from the host
+            addi  r0, 1
+            push  r0                 ; to whoever takes it: engine 0
+            jmp   first
+    mid:    take  r0                 ; from engine 3
+            ldi   r1, 0x10
+            xor   r0, r1
+            push  r0
+            jmp   mid
+    last:   take  r0                 ; from engine 0
+            ldi   r1, 60             ; a slow stage: the FIFOs before it fill up, nothing is lost
+    slow:   djnz  r1, slow
+            push  r0                 ; to the host
+            jmp   last
+    poll:   take  r0, nb             ; non-blocking: C says whether a byte came
+            jnc   poll
+            push  r0
+            jmp   poll
+    """)
+    await env.load(image)
+    await env.setup(3, sym["first"], 0)
+    await env.setup(0, sym["mid"], 0)
+    await env.setup(1, sym["last"], 0)
+    data = rnd(40)
+    got = []
+    for i in range(0, 40, 8):
+        await env.push(3, *data[i:i + 8])
+        got += await env.recv(1, 8)
+    assert got == [(x + 1 & 255) ^ 0x10 for x in data]
+    for e in (3, 0, 1):
+        assert (await env.rd(e << 4 | R_FSTAT))[0] == 0     # every FIFO empty, nothing overflowed
+
+    # With the last stage stopped, bytes pile up: 16 in engine 0's FIFO, 16 in engine 3's, one in
+    # each of their registers, the rest in the FIFO from the host. Nothing is dropped.
+    await env.wr(0x10 | R_CTRL, 0)
+    data = rnd(40)
+    for i in range(0, 40, 8):
+        await env.push(3, *data[i:i + 8])
+    await env.wait(40)
+    lv = [(await env.rd(e << 4 | R_FSTAT))[0] for e in (3, 0)]
+    assert lv == [FIFO_DEPTH << 8 | 40 - 2 * FIFO_DEPTH - 2, FIFO_DEPTH << 8], [hex(x) for x in lv]
+    await env.wr(0x10 | R_CTRL, 1)
+    assert await env.recv(1, 40) == [(x + 1 & 255) ^ 0x10 for x in data]
+
+    # The host can still read a FIFO that an engine takes from; each byte goes to one of them.
+    await env.wr(0x10 | R_CTRL, 2)                          # engine 1 out of the way
+    await env.setup(1, sym["poll"], 0, presc=200)           # and back as a slow poller
+    data = rnd(30)
+    host = []
+    for i in range(0, 30, 6):
+        await env.push(3, *data[i:i + 6])
+        v = await env.pop(0)                                # the host takes some of engine 0's bytes itself
+        host += [] if v is None else [v]
+    await env.wr(0x10 | R_PRESC, 0)
+    await env.wait(600)
+    rest = []
+    while (v := await env.pop(1)) is not None:
+        rest.append(v)
+    want = [(x + 1 & 255) ^ 0x10 for x in data]
+    assert len(host) >= 1 and len(host) + len(rest) == 30 and sorted(host + rest) == sorted(want)
+    it = iter(want)                                          # each side sees its bytes in order
+    assert all(any(x == y for y in it) for x in rest)
+
+    # A stage that is reset loses what it had; the stages around it carry on.
+    await env.push(3, 1, 2, 3)
+    await env.wait(20)
+    await env.wr(R_CTRL, 2)                                 # engine 0: its FIFO is emptied
+    await env.wr(R_CTRL, 1)
+    await env.push(3, 0x40)
+    await env.wait(300)
+    tail = []
+    while (v := await env.pop(1)) is not None:
+        tail.append(v)
+    assert tail[-1] == 0x51 and (await env.rd(R_FSTAT))[0] == 0
+
+
+@cocotb.test()
+async def test_ethernet_transmit(dut):
+    """fw/eth_tx.s: UDP frames as 10BASE-T on a differential pair (4 clocks per bit), checked by
+    an IEEE 802.3 receiver model, and link pulses between frames."""
+    mon = EthMon(("uio", 2), ("uio", 3))
+    env = await Env(dut).start(mon)
+    image, sym = assemble(FW("eth_tx"))
+    slow, fast = assemble("ldi r3, 160")[0][0], assemble("ldi r3, 4")[0][0]
+    assert image.count(slow) == 2
+    await env.load([fast if w == slow else w for w in image])   # link pulses 0.4 ms apart: a shorter simulation
+    await env.setup(0, sym["strm"], 0)
+    await env.setup(1, sym["enc"], 0)
+    await env.wr(R_PINMAP + 10, pinmap(1, 0, inv=1))            # TX+ = uio[2], the complement of the slot
+    await env.wr(R_PINMAP + 11, pinmap(1, 0))                   # TX- = uio[3]
+    mac = bytes.fromhex("02004c595245")
+    frames = [eth.udp(mac, "192.168.1.77", "192.168.1.255", 4660, 9, b"hello from Lyrebird\n"),
+              eth.frame(b"\xff" * 6, mac, 0x88B5, bytes(rnd(151)))]
+    for f in frames:
+        n = len(mon.frames)
+        await env.load(eth.image(f), base=sym["buf"], eng=0)
+        await env.push(0, 1)
+        await env.until(lambda: len(mon.frames) > n, 60 * len(f))
+    assert [fr["data"] for fr in mon.frames] == frames and not mon.errors
+    assert all(fr["fcs_ok"] and fr["exact"] and not fr["problems"] and fr["idle_high"] == 12 for fr in mon.frames)
+    n = len(mon.pulses)
+    await env.wait(3 * 16000 + 2000)
+    new = mon.pulses[n:]
+    assert len(new) >= 3 and all(w == 4 for _, w in new) and all(15900 < b2 - a2 < 16100 for (a2, _), (b2, _) in zip(new, new[1:])), new
+    assert not (await env.rd(0x10 | R_CTRL))[0] & 16 and not (await env.rd(R_CTRL))[0] & 16   # LATE
 
 
 @cocotb.test()
@@ -1077,6 +1192,15 @@ async def test_random_programs_lockstep(dut):
         return                                               # gate level: nothing to compare
     env.cov = collections.Counter()
     random.seed(seed)
+    # The byte path between engines, once in a fixed order (random programs reach all of its
+    # cases only by luck): engine 0 finds engine 3's FIFO empty, waits, then gets two bytes.
+    await env.load(assemble("a: ldi r0, 7\n push r0\n push r0\n halt\n"
+                            "b: take r1, nb\n take r1\n take r2, nb\n take r3, nb\n halt")[0])
+    await env.setup(0, 4, 0)
+    await env.wait(8)
+    await env.setup(3, 0, 0)
+    await env.wait(12)
+    assert [(await env.rd(R_R0 + k))[0] for k in range(4)] == [0, 7, 7, 0]
     sweep = sweep_groups()
     for r in range(rounds):
         random.seed(seed * 1000 + r)

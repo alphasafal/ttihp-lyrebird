@@ -31,6 +31,14 @@ class Pads:
         name = "ui" if pin[0] == "ui" else "ext"
         setattr(s, name, getattr(s, name) & ~(1 << pin[1]) | (v & 1) << pin[1])
 
+    def driven(s, pin):
+        """Whether the chip drives the pin right now (a uio pin can be released)."""
+        return pin[0] != "uio" or bool(s._oe >> pin[1] & 1)
+
+    def out(s, pin):
+        """The level the chip puts on the pin, whatever else pulls on the line."""
+        return s._o >> pin[1] & 1 if pin[0] == "uio" else s.get(pin)
+
 
 class UartMon:
     """Receives 8N1 frames from a chip output. `div` = clocks per bit. Besides decoding, it
@@ -410,6 +418,70 @@ class ManchesterMon:
                 rest = bits[k + 8:]
                 return bytes(sum(b << j for j, b in enumerate(rest[i:i + 8])) for i in range(0, len(rest) - 7, 8))
         return None
+
+
+class EthMon:
+    """A 10BASE-T receiver on the chip's TX+ / TX- pair. It knows IEEE 802.3 and nothing about
+    the chip. `half` = clocks per half bit (2 at 40 MHz: 50 ns).
+
+    Whenever the chip drives the pair, both lines must be driven and at opposite levels. A burst
+    of at most 6 clocks at the positive level is a link pulse (`pulses`: start, clocks). Any
+    other burst is a frame (`frames`): it is aligned on its first rising edge, after which
+    every half bit must last exactly `half` clocks; preamble and start byte must be complete,
+    and the frame must end with the pair positive for at least 250 ns before it is released.
+    Each frame is a dict: t (first clock), data (bytes after the start byte, check sequence
+    included), fcs_ok, exact, idle_high (clocks), problems (list of strings)."""
+    def __init__(s, txp, txn, half=2, clk_hz=40e6):
+        s.txp, s.txn, s.half, s.clk = txp, txn, half, clk_hz
+        s.t, s.run, s.frames, s.pulses, s.errors = 0, None, [], [], []
+
+    def step(s, p):
+        dp, dn = p.driven(s.txp), p.driven(s.txn)
+        if dp != dn:
+            s.errors.append((s.t, "only one line of the pair is driven"))
+        if dp and dn:
+            a, b = p.out(s.txp), p.out(s.txn)
+            if a == b:
+                s.errors.append((s.t, "both lines at the same level"))
+            if s.run is None:
+                s.run = (s.t, [])
+            s.run[1].append(1 if a else -1)
+        elif s.run is not None:
+            s._burst(*s.run)
+            s.run = None
+        s.t += 1
+
+    def _burst(s, t0, lv):
+        import zlib
+        if len(lv) <= 6 and min(lv) > 0:
+            s.pulses.append((t0, len(lv)))
+            return
+        h, bad = s.half, []
+        rise = next((i for i in range(1, len(lv)) if lv[i - 1] < 0 < lv[i]), None)
+        if rise is None or rise < h or max(lv[:rise]) > 0:
+            s.frames.append(dict(t=t0, data=b"", fcs_ok=False, exact=False, idle_high=0, problems=["no clean start"]))
+            return
+        bits, i, exact = [1], rise + h, True               # the first bit: low, then high = 1
+        while i + 2 * h <= len(lv):
+            a, b = lv[i:i + h], lv[i + h:i + 2 * h]
+            if a[0] == b[0] and len(set(a)) == len(set(b)) == 1:
+                break                                       # no edge in the middle: the data is over
+            exact &= len(set(a)) == 1 and len(set(b)) == 1
+            bits.append(int(b[0] > 0))
+            i += 2 * h
+        tail = lv[i:]
+        if not exact: bad.append("a half bit is not exactly %d clocks" % h)
+        if min(tail, default=-1) < 0: bad.append("the end of the frame is not a positive level")
+        if len(tail) * 1e9 / s.clk < 250: bad.append("positive for only %d clocks at the end" % len(tail))
+        pre = [1, 0] * 31 + [1, 1]
+        if bits[:64] != pre: bad.append("preamble or start byte wrong")
+        body = bits[64:]
+        if len(body) % 8: bad.append("%d bits after the last whole byte" % (len(body) % 8))
+        data = bytes(sum(b << k for k, b in enumerate(body[j:j + 8])) for j in range(0, len(body) - 7, 8))
+        if len(data) < 64: bad.append("shorter than 64 bytes")
+        ok = len(data) >= 4 and zlib.crc32(data[:-4]).to_bytes(4, "little") == data[-4:]
+        if not ok: bad.append("frame check sequence wrong")
+        s.frames.append(dict(t=t0, data=data, fcs_ok=ok, exact=exact, idle_high=len(tail), problems=bad))
 
 
 class ManchesterDrv:

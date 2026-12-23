@@ -11,6 +11,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: YosysHQ/setup-oss-cad-suite@v3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}    # without it the download is rate-limited
       - name: Build
         shell: bash
         run: |

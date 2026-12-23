@@ -38,6 +38,9 @@ module lyre_engine (
     input  wire [7:0]  tx_data,   // host -> engine FIFO
     input  wire        tx_ne,
     output wire        tx_pop,
+    input  wire [7:0]  up_data,   // the previous engine's output FIFO (take)
+    input  wire        up_ne,
+    output wire        up_pop,
     input  wire        rx_nf,     // engine -> host FIFO
     output wire        rx_push,
     output wire        rx_drop,   // a non-blocking push found the FIFO full
@@ -90,7 +93,8 @@ module lyre_engine (
   wire is_fifo = op == 4'd13;
   wire is_mem  = op == 4'd15;
   wire f_push  = ir[10];
-  wire f_ok    = f_push ? rx_nf : tx_ne;
+  wire f_up    = ir[1] & ~f_push;                    // take: the byte comes from the previous engine
+  wire f_ok    = f_push ? rx_nf : f_up ? up_ne : tx_ne;
   wire ready   = (~sync | tz) & (~is_wait | ev_a | ev_b) & (~is_fifo | ir[0] | f_ok);
   wire hold    = hmem | bub;                         // the memory is not showing an instruction
   wire ce      = cnt == 8'd0;
@@ -173,14 +177,15 @@ module lyre_engine (
       end
       4'd13: begin
         c_n = f_ok;
-        if (~f_push & tx_ne) begin wen = 1'b1; wval = {8'd0, tx_data}; end
+        if (~f_push & f_ok) begin wen = 1'b1; wval = {8'd0, f_up ? up_data : tx_data}; end
       end
       4'd15: if (ir[4]) begin wen = 1'b1; wdst = rsi; wval = b + 16'd1; end   // [r]+: the address moves on
       default: ;
     endcase
   end
 
-  assign tx_pop  = exec & is_fifo & ~f_push & tx_ne;
+  assign tx_pop  = exec & is_fifo & ~f_push & ~f_up & tx_ne;
+  assign up_pop  = exec & is_fifo & f_up & up_ne;
   assign rx_push = exec & is_fifo & f_push & rx_nf;
   assign rx_drop = exec & is_fifo & f_push & ~rx_nf;
   assign rx_data = a[7:0];

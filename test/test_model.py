@@ -6,7 +6,8 @@ import os, random, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 from lyre.isa import *
 from lyre.asm import assemble, link, min_period
-from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming
+from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon
+from lyre import eth
 
 from pathlib import Path
 FW = lambda n: (Path(__file__).resolve().parent.parent / "fw" / (n + ".s")).read_text()
@@ -428,6 +429,73 @@ def test_manchester_rx_clock_recovery():
     for quarter in (8, 20):
         for error in (-0.10, 0.0, 0.10):
             assert manchester_rx_run(quarter, error, list(data)) == data, (quarter, error)
+
+def test_engines_as_pipeline_stages():
+    """take: UART in at one bit rate, UART out at another, with no host in the data path.
+    Engine 0 receives and pushes; engine 1 takes what engine 0 pushed and transmits it."""
+    rx = assemble(FW("uart_rx"))[0]
+    tx, sym = assemble(FW("uart_tx").replace("pull", "take"))       # the same transmitter, fed by an engine
+    drv, mon = UartDrv(("ui", 3), 40), UartMon(("uo", 4), 16)
+    b = Bench(drv, mon)
+    b.load(rx, eng=0)
+    b.load(tx, eng=1)
+    setup(b, 0, 0, 39, ins=(UI(3), 0, 0, 0))
+    setup(b, 1, 0, 15, oinit=1, pins={4: 0})
+    data = [random.randrange(256) for _ in range(20)]
+    drv.send(*data)
+    b.until(lambda: len(mon.bytes) == 20, 20 * 10 * 40 + 2000)
+    assert mon.bytes == data and mon.exact and not mon.errors
+    assert not b.chip.u[1].late and b.chip.peek(R_FSTAT) == 0 and b.chip.peek(0x10 | R_FSTAT) == 0
+
+def eth_setup(b, mon_pins=(2, 3)):
+    """fw/eth_tx.s: engine 0 streams the frame, engine 1 drives TX+ (uio[2], inverted) and TX- (uio[3])."""
+    image, sym = assemble(FW("eth_tx"))
+    b.load(image)
+    setup(b, 0, sym["strm"], 0)
+    setup(b, 1, sym["enc"], 0)
+    b.wr(R_PINMAP + 8 + mon_pins[0], pinmap(1, 0, inv=1))
+    b.wr(R_PINMAP + 8 + mon_pins[1], pinmap(1, 0))
+    return sym
+
+def test_ethernet_10base_t_transmit():
+    """Frames of 64 to 900 bytes leave as 10 Mbit/s Manchester code with every half bit exactly
+    2 clocks (40 MHz), complete preamble, correct check sequence and a proper end; link pulses
+    of 100 ns come every 16 ms while the line is idle."""
+    mon = EthMon(("uio", 2), ("uio", 3))
+    b = Bench(mon)
+    sym = eth_setup(b)
+    mac = bytes.fromhex("02004c595245")
+    frames = [eth.udp(mac, "192.168.1.77", "192.168.1.255", 4660, 9, b"hello from Lyrebird\n"),
+              eth.frame(b"\xff" * 6, mac, 0x0806, bytes(28)),                      # minimum size, all padding
+              eth.frame(b"\xff" * 6, mac, 0x88B5, bytes(random.randrange(256) for _ in range(101))),   # odd length
+              eth.frame(b"\xff" * 6, mac, 0x88B5, bytes(random.randrange(256) for _ in range(700)))]
+    for f in frames:
+        f0 = b.chip.flags & 1
+        b.load(eth.image(f), base=sym["buf"], eng=0)
+        b.push(0, 1)
+        b.until(lambda: b.chip.flags & 1 != f0, 60 * len(f))
+        b.tick(1200)
+    assert not mon.errors and [fr["data"] for fr in mon.frames] == frames
+    assert all(fr["fcs_ok"] and fr["exact"] and not fr["problems"] and fr["idle_high"] == 12 for fr in mon.frames), \
+        [fr["problems"] for fr in mon.frames]
+    assert not b.chip.u[1].late and not b.chip.u[0].late
+    # two frames back to back: the gap between them is at least 9.6 us (384 clocks)
+    b.push(0, 1, 1)
+    b.until(lambda: len(mon.frames) == 6, 200000)
+    g = mon.frames[5]["t"] - (mon.frames[4]["t"] + (8 + len(frames[3])) * 32 + 14)
+    assert mon.frames[4]["data"] == mon.frames[5]["data"] == frames[3] and g >= 384, g
+    # idle: link pulses, 4 clocks wide, 16 ms apart, the first one 16 ms after the last frame
+    n = len(mon.pulses)
+    t_end = b.chip.cycle
+    b.tick(3 * 640000 + 5000)
+    new = mon.pulses[n:]
+    assert len(new) == 3 and all(w == 4 for _, w in new), new
+    assert all(630000 < b2 - a2 < 650000 for (a2, _), (b2, _) in zip(new, new[1:])), new
+    assert not b.chip.u[1].late and not mon.errors
+    # a frame right after a link pulse is as good as any
+    b.push(0, 1)
+    b.until(lambda: len(mon.frames) == 7, 200000)
+    assert mon.frames[6]["data"] == frames[3] and not mon.frames[6]["problems"]
 
 def test_deadline_analysis_matches_hardware_monitor():
     """The assembler's static bound and the chip's LATE flag must agree: at PERIOD = bound the

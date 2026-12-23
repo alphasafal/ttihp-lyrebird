@@ -9,7 +9,7 @@ from .isa import *
 M16 = 0xFFFF
 
 class Unit:
-    """One engine, its memory, its configuration registers and its two host FIFOs."""
+    """One engine, its memory, its configuration registers and its two FIFOs."""
 
     def __init__(s):
         s.run, s.rst, s.entry, s.presc, s.frac, s.insel, s.od, s.oinit, s.p = 0, 1, 0, 0, 0, [0] * 4, 0, 0, 0
@@ -23,6 +23,7 @@ class Unit:
         # one clock while the memory reads the instruction again: `bub`.
         s.mem, s.dout, s.bub, s.ldp, s.ldd = [0] * MEM, 0, 0, 0, 0
         s.taken = s.carry = False       # the last executed instruction: jumped; stretched the period (for coverage)
+        s.took = s.popped = s.rst_edge = False   # this edge: took a byte from the engine before; the host popped rx; FIFOs cleared
 
     def state(s):
         return dict(pc=s.pc, r=tuple(s.r), t=s.t, p=s.p, out=s.out, oe=s.oe, c=s.c, late=s.late,
@@ -30,10 +31,11 @@ class Unit:
                     link=s.link, acc=s.acc, bub=s.bub, ldp=s.ldp, ldd=s.ldd,
                     txn=len(s.tx), rxn=len(s.rx), txo=s.tx_ovf, rxo=s.rx_ovf)
 
-    def step(s, insrc, wr, pop, flag, hmem=None):
+    def step(s, insrc, wr, pop, flag, hmem=None, up=()):
         """wr: (reg, data) host write landing on this edge or None; pop: host pops RX fifo;
         flag: [clr, set, tgl] masks, accumulated across engines;
-        hmem: host access to this engine's memory on this edge: ('r' | 'w', address, data).
+        hmem: host access to this engine's memory on this edge: ('r' | 'w', address, data);
+        up: the bytes waiting in the previous engine's output FIFO before this edge (take).
         Returns the instruction word executed on this edge, or None."""
         tx_ne, rx_nf = int(bool(s.tx)), int(len(s.rx) < FIFO_DEPTH)
         inb = sum((insrc >> s.insel[k] & 1) << k for k in range(4))
@@ -48,7 +50,9 @@ class Unit:
             return (not cur, cur, old and not cur, cur and not old)[e & 3]
         evA, evB = ev(ir >> 5 & 31), ev(ir & 31)
         fpush, fnb = ir >> 10 & 1, ir & 1
-        fok = rx_nf if fpush else tx_ne
+        fup = not fpush and ir >> 1 & 1                       # take: from the previous engine, not the host
+        fok = rx_nf if fpush else int(bool(up)) if fup else tx_ne
+        s.took, s.popped = False, bool(pop and s.rx and not s.rst)
         ready = (not sync or tz) and (op != 9 or evA or evB) and (op != 13 or fnb or fok)
         # Held: the memory is not showing this engine an instruction. Time still passes.
         hold = hmem is not None or s.bub
@@ -60,6 +64,7 @@ class Unit:
         do_pop = do_push = halt = False
         push_byte, old_dout = a & 255, s.dout
 
+        s.rst_edge = bool(s.rst)
         if s.rst:
             s.pc, s.r, s.c, s.t, s.out, s.oe, s.prev = s.entry, [0] * 4, 0, 0, s.oinit, 0, src
             s.stale = s.chain = s.late = s.cnt = s.step_pend = s.link = s.acc = s.ldp = s.ldd = 0
@@ -149,8 +154,10 @@ class Unit:
                         elif act == 3: out_n = out_n & ~ss | ~s.out & ss
                     elif op == 13:
                         c_n = fok
-                        do_pop, do_push = not fpush and tx_ne, fpush and rx_nf
+                        do_pop, do_push = not fpush and not fup and tx_ne, fpush and rx_nf
+                        s.took = bool(fup and fok)
                         if do_pop: wen, wval = True, s.tx[0]
+                        if s.took: wen, wval = True, up[0]
                         if fpush and not rx_nf: s.rx_ovf = 1              # a non-blocking push lost its byte
                     elif op == 14:
                         if (ir >> 8 & 3) < 3: flag[ir >> 8 & 3] |= 1 << (ir & 7)
@@ -250,6 +257,7 @@ class Chip:
         pop: REG address whose read was committed on this edge (FIFO pop).
         mrd: memory address the host reads on this edge; the word is in `mdata` two edges later."""
         insrc, flag = s._insrc(miso), [0, 0, 0]
+        ups = [tuple(u.rx) for u in s.u]            # every output FIFO as it stands before this edge
         if s.mcap is not None:
             s.mdata = s.u[s.mcap].dout
         s.mcap = mrd >> AW if mrd is not None else None
@@ -261,7 +269,11 @@ class Chip:
                 hmem = ('w', wr[1] & (MEM - 1), wr[2])
             elif mrd is not None and mrd >> AW == e:
                 hmem = ('r', mrd & (MEM - 1), 0)
-            s.executed[e] = u.step(insrc, uwr, mine(pop) and pop & 15 == R_FIFO, flag, hmem)
+            s.executed[e] = u.step(insrc, uwr, mine(pop) and pop & 15 == R_FIFO, flag, hmem, ups[e - 1])
+        for e, u in enumerate(s.u):                 # a taken byte leaves the FIFO it came from
+            src = s.u[e - 1]                        # (once, if the host popped the same byte on this edge)
+            if u.took and not src.popped and not src.rst_edge:
+                src.rx = src.rx[1:]
         s.flags = (s.flags & ~flag[0] | flag[1]) ^ flag[2]
         if wr and wr[0] == SP_REG:
             ad, d = wr[1], wr[2]

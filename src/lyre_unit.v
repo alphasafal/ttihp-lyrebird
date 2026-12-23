@@ -1,5 +1,6 @@
 /*
- * Lyrebird unit: one engine, its configuration registers and its two host FIFOs.
+ * Lyrebird unit: one engine, its configuration registers and its two FIFOs: bytes from the
+ * host, and bytes for the host or for the next engine (whichever takes them).
  * SPDX-License-Identifier: Apache-2.0
  */
 `default_nettype none
@@ -27,6 +28,14 @@ module lyre_unit (
     output wire [7:0]   f_clr,
     output wire [7:0]   f_set,
     output wire [7:0]   f_tgl,
+    // engine to engine: this engine takes bytes from the one before it (up) and offers the
+    // bytes it pushes to the one after it (dn)
+    input  wire [7:0]   up_data,
+    input  wire         up_ne,
+    output wire         up_pop,
+    output wire [7:0]   dn_data,
+    output wire         dn_ne,
+    input  wire         dn_pop,
     output wire [175:0] dbg
 );
   reg         run, erst, tx_ovf, rx_ovf;
@@ -73,17 +82,20 @@ module lyre_unit (
 
   lyre_fifo tx (.clk(clk), .rst_n(rst_n), .clr(erst), .push(w_fifo), .pop(tx_pop),
                 .din(wd[7:0]), .dout(tx_data), .ne(tx_ne), .nf(tx_nf), .level(tx_n));
-  lyre_fifo rx (.clk(clk), .rst_n(rst_n), .clr(erst), .push(rx_push), .pop(pop & (ra == 4'd6)),
+  lyre_fifo rx (.clk(clk), .rst_n(rst_n), .clr(erst), .push(rx_push), .pop((pop & (ra == 4'd6)) | dn_pop),
                 .din(rx_data), .dout(rx_head), .ne(rx_ne), .nf(rx_nf), .level(rx_n));
 
   lyre_engine eng (
       .clk(clk), .rst_n(rst_n), .erst(erst), .run(run), .step(w_ctrl & wd[2]), .hmem(hmem),
       .clr_late(w_ctrl & wd[3]), .entry(entry), .presc(presc), .frac(frac), .oinit(oinit),
       .p_we(wr & (ra == 4'd2)), .p_wd(wd), .ir(ir), .m_addr(m_addr), .m_we(m_we), .m_wd(m_wd), .in(in),
-      .tx_data(tx_data), .tx_ne(tx_ne), .tx_pop(tx_pop),
+      .tx_data(tx_data), .tx_ne(tx_ne), .tx_pop(tx_pop), .up_data(up_data), .up_ne(up_ne), .up_pop(up_pop),
       .rx_nf(rx_nf), .rx_push(rx_push), .rx_drop(rx_drop), .rx_data(rx_data),
       .f_clr(f_clr), .f_set(f_set), .f_tgl(f_tgl), .halt(halt),
       .pc(pc), .link(link), .out(out), .oe(oe), .p(p), .t(t), .regs(regs), .c(c), .late(late), .dbg(edbg));
+
+  assign dn_data = rx_head;
+  assign dn_ne   = rx_ne;
 
   always @*
     case (ra)

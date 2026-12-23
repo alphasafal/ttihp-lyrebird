@@ -126,11 +126,11 @@ def _encode(mn, a, E, at=0):
             elif k in SACT[1:]: body |= SACT.index(k) << 2 | slot(v)
             else: raise AsmError(f"unknown shift option '{o}'")
         return [("SHI" if mn in ("shi", "tst") else "SHO", body)]
-    if mn in ("pull", "push"):
+    if mn in ("pull", "push", "take"):
         need(1, 2)
         if len(a) == 2 and a[1] != "nb":
             raise AsmError("only option is 'nb'")
-        return [("FIFO", (mn == "push") << 10 | R(a[0]) << 8 | (len(a) == 2))]
+        return [("FIFO", (mn == "push") << 10 | R(a[0]) << 8 | (mn == "take") << 1 | (len(a) == 2))]
     if mn in ("clrf", "setf", "tglf"):
         need(1); return [("FLAG", ("clrf", "setf", "tglf").index(mn) << 8 | N(a[0], 0, 7))]
     raise AsmError(f"unknown mnemonic '{mn}'")
@@ -210,7 +210,7 @@ def disasm(w):
         9: lambda: f"wait {ev(b >> 5 & 31)}, {ev(b & 31)}",
         10: lambda: f"{('outm', 'dirm', 'tglm', 'outr')[b >> 8 & 3]} {b >> 4 & 15:#06b}, {b & 15:#06b}",
         11: lambda: shift("sho"), 12: lambda: shift("shi"),
-        13: lambda: f"{'push' if b >> 10 else 'pull'} {r}" + (", nb" if b & 1 else ""),
+        13: lambda: f"{'push' if b >> 10 else 'take' if b & 2 else 'pull'} {r}" + (", nb" if b & 1 else ""),
         14: lambda: f"{('clrf', 'setf', 'tglf', 'flag?')[b >> 8 & 3]} {b & 7}",
         15: lambda: f"{'stm' if b >> 10 else 'ldm'} {r}, [{rs}]{'+' * (b >> 4 & 1)}",
     }[op]()

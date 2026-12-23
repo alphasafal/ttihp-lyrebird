@@ -2,6 +2,7 @@
  * Lyrebird: a time-triggered protocol emulator.
  * Four engines, each with its own 512-word memory for code and data; any engine output slot
  * can drive any output pin and any engine input slot can listen to any pin, output or flag.
+ * The engines form a ring: each can take the bytes the engine before it pushes.
  * SPDX-License-Identifier: Apache-2.0
  */
 `default_nettype none
@@ -53,6 +54,8 @@ module lyre_top (
   wire [9*4-1:0]  ma_all;
   wire [3:0]      mwe_all;
   wire [8*4-1:0]  fclr_all, fset_all, ftgl_all;
+  wire [8*4-1:0]  dn_data;                     // each engine's output FIFO, as the next engine sees it
+  wire [3:0]      dn_ne, dn_pop;
   /* verilator lint_off UNUSEDSIGNAL */
   wire [176*4-1:0] dbg;
   /* verilator lint_on UNUSEDSIGNAL */
@@ -75,6 +78,9 @@ module lyre_top (
           .m_wd(mwd_all[16*g+:16]), .insrc(insrc),
           .out(out_all[4*g+:4]), .oe(oe_all[4*g+:4]), .od(od_all[4*g+:4]),
           .f_clr(fclr_all[8*g+:8]), .f_set(fset_all[8*g+:8]), .f_tgl(ftgl_all[8*g+:8]),
+          // a ring: engine g takes from engine g - 1, engine 0 from engine 3
+          .up_data(dn_data[8*((g+3)%4)+:8]), .up_ne(dn_ne[(g+3)%4]), .up_pop(dn_pop[(g+3)%4]),
+          .dn_data(dn_data[8*g+:8]), .dn_ne(dn_ne[g]), .dn_pop(dn_pop[g]),
           .dbg(dbg[176*g+:176]));
     end
   endgenerate

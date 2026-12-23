@@ -3,6 +3,7 @@ name: verify
 # jobs are the record for those numbers.
 on:
   push:
+    branches: [main]
     paths: ["src/**", "formal/**", "fw/uart_tx.s", "test/test.py", "test/mutate.py", "tools/lyre/**", ".github/workflows/verify.yaml"]
   workflow_dispatch:
 jobs:

@@ -29,33 +29,43 @@ class Host:
     def __init__(s, bench, sck_hz=1_000_000, overhead_us=150):
         s.b, s.bit, s.ovh = bench, round(CLK / sck_hz), round(overhead_us * CLK / 1e6)
 
-    def tick(s, n=1, wr=None, pop=None, progrd=False):
-        b = s.b
+    def tick(s, n=1, **kw):
         for _ in range(n):
-            b.pads.update(*b.chip.pads())
-            for m in b.models: m.step(b.pads)
-            b.chip.step(b.pads.ui, b.pads.uio_in(), wr, pop, progrd=progrd)
-            wr = pop = None
+            s.b.tick(**kw)
+            kw = {}
 
     def frame(s, out):
-        chip, bit = s.b.chip, s.bit
-        write, space, addr = out[0] >> 7 & 1, out[0] & 1, out[1]
+        """One host frame, with the chip model stepped at the clocks where src/lyre_host.v acts:
+        a write lands on the last rising SCK edge of its word; a register is sampled on the
+        falling edge before its word, a memory word is asked for on the rising edge before that
+        (and once more after the last word, as the hardware does); a FIFO is popped on the last
+        rising edge of the word that carried a byte."""
+        chip, bit, half = s.b.chip, s.bit, s.bit // 2
+        write, bcast, space = out[0] >> 7, out[0] >> 4 & 1, out[0] & 1
+        addr = (out[0] >> 1 & 7) << 8 | out[1]
         rx = bytearray(len(out))
-        s.tick(16 * bit)
+        s.tick(16 * bit - half)                                 # the last rising edge of the address byte
         for k in range((len(out) - 2) // 2):
-            a = addr if space else (addr + k) & 0xFF
             if write:
-                s.tick(16 * bit - bit // 2 - 1)
-                s.tick(1, wr=(space, a, out[2 + 2 * k] << 8 | out[3 + 2 * k]))
-                s.tick(bit // 2)
+                s.tick(16 * bit - 1)
+                s.tick(wr=(space, addr, out[2 + 2 * k] << 8 | out[3 + 2 * k], bcast))
             else:
-                v = chip.peek(a) if space else chip.mem[chip.u[0].pc if chip.u[0].run else a & 127]
-                fifo = space and a >> 4 < 4 and a & 15 == R_FIFO and v >> 15
-                s.tick(16 * bit - bit // 2 - 1, progrd=not space)
-                s.tick(1, pop=a if fifo else None, progrd=not space)
-                s.tick(bit // 2, progrd=not space)
+                if space:
+                    s.tick(half)
+                    v = chip.peek(addr)
+                else:
+                    s.tick(mrd=addr)
+                    s.tick(half - 1)
+                    v = chip.mdata
+                fifo = space and addr >> 4 < 4 and addr & 15 == R_FIFO and v >> 15
+                s.tick(16 * bit - half - 1)
+                s.tick(pop=addr if fifo else None)
                 rx[2 + 2 * k], rx[3 + 2 * k] = v >> 8, v & 255
-        s.tick(bit // 2 + s.ovh)
+            if not space:
+                addr = (addr + 1) & 0x7FF
+        if not write and not space:
+            s.tick(mrd=addr)
+        s.tick(half + s.ovh)
         return rx
 
 

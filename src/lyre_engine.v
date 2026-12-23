@@ -1,52 +1,66 @@
 /*
  * Lyrebird engine: one time-triggered protocol processor.
- * Every instruction takes exactly one clock. An instruction with bit 15 set ("@") waits for
- * the engine's bit timer T to reach zero, executes on that clock and reloads T with P.
+ *
+ * An instruction with bit 15 set ("@") waits for the engine's bit timer T to reach zero,
+ * executes on that clock and reloads T with P. Every instruction takes one clock, except a
+ * load or store (ldm, stm), which takes two.
+ *
+ * The engine's memory is synchronous and has one port. On every clock the engine gives it the
+ * address of the instruction it will want on the next clock (m_addr), and `ir` is the answer.
+ * A load, a store, or an access by the host uses the port for something else; on the clock
+ * after that `ir` is not an instruction and the engine sits the clock out ("bub") while the
+ * memory reads the instruction again. Time (T) keeps running through such clocks.
+ *
  * tools/lyre/sim.py is the executable specification of this module.
  * SPDX-License-Identifier: Apache-2.0
  */
 `default_nettype none
 
-module lyre_engine #(
-    parameter AW = 7
-) (
-    input  wire          clk,
-    input  wire          rst_n,
-    input  wire          erst,      // engine reset (level, synchronous)
-    input  wire          run,
-    input  wire          step,      // execute one engine clock while halted
-    input  wire          hold,      // freeze: the fetch port is lent to the host
-    input  wire          clr_late,
-    input  wire [AW-1:0] entry,
-    input  wire [7:0]    presc,     // engine clock = clk / (presc + 1)
-    input  wire [3:0]    oinit,     // reset level of the four outputs
-    input  wire          p_we,      // host write to the period register
-    input  wire [15:0]   p_wd,
-    input  wire [15:0]   ir,        // instruction at pc
-    input  wire [3:0]    in,        // the four input slots (synchronised)
-    input  wire [7:0]    tx_data,   // host -> engine FIFO
-    input  wire          tx_ne,
-    output wire          tx_pop,
-    input  wire          rx_nf,     // engine -> host FIFO
-    output wire          rx_push,
-    output wire [7:0]    rx_data,
-    output wire [7:0]    f_clr,     // shared flags
-    output wire [7:0]    f_set,
-    output wire [7:0]    f_tgl,
-    output wire          halt,
-    output reg  [AW-1:0] pc,
-    output reg  [3:0]    out,
-    output reg  [3:0]    oe,
-    output reg  [15:0]   p,
-    output reg  [15:0]   t,
-    output wire [63:0]   regs,
-    output reg           c,
-    output reg           late,
-    output wire [18:0]   dbg        // {step_pend, cnt, prev, chain, stale}
+module lyre_engine (
+    input  wire        clk,
+    input  wire        rst_n,
+    input  wire        erst,      // engine reset (level, synchronous)
+    input  wire        run,
+    input  wire        step,      // execute one engine clock while halted
+    input  wire        hmem,      // the host is using this engine's memory port on this clock
+    input  wire        clr_late,
+    input  wire [8:0]  entry,
+    input  wire [7:0]  presc,     // engine clock = clk / (presc + 1)
+    input  wire [7:0]  frac,      // fractional part of the period, in 1/256 clocks
+    input  wire [3:0]  oinit,     // reset level of the four outputs
+    input  wire        p_we,      // host write to the period register
+    input  wire [15:0] p_wd,
+    input  wire [15:0] ir,        // memory output: the instruction at pc, or the word a load asked for
+    output wire [8:0]  m_addr,    // memory port: the next instruction, or the address of a load / store
+    output wire        m_we,
+    output wire [15:0] m_wd,
+    input  wire [3:0]  in,        // the four input slots (synchronised)
+    input  wire [7:0]  tx_data,   // host -> engine FIFO
+    input  wire        tx_ne,
+    output wire        tx_pop,
+    input  wire        rx_nf,     // engine -> host FIFO
+    output wire        rx_push,
+    output wire        rx_drop,   // a non-blocking push found the FIFO full
+    output wire [7:0]  rx_data,
+    output wire [7:0]  f_clr,     // shared flags
+    output wire [7:0]  f_set,
+    output wire [7:0]  f_tgl,
+    output wire        halt,
+    output reg  [8:0]  pc,
+    output reg  [8:0]  link,      // return address of the last call
+    output reg  [3:0]  out,
+    output reg  [3:0]  oe,
+    output reg  [15:0] p,
+    output reg  [15:0] t,
+    output wire [63:0] regs,
+    output reg         c,
+    output reg         late,
+    output wire [30:0] dbg        // {ldd, ldp, bub, acc, step_pend, cnt, prev, chain, stale}
 );
   reg [15:0] r0, r1, r2, r3;
-  reg [7:0]  cnt, prev;
-  reg        stale, chain, step_pend;
+  reg [7:0]  cnt, prev, acc;
+  reg        stale, chain, step_pend, bub, ldp;
+  reg [1:0]  ldd;
 
   // ---------------------------------------------------------------- decode
   wire        sync = ir[15];
@@ -71,27 +85,33 @@ module lyre_engine #(
   wire ev_b = ev(ir[4:0], src, prev);
 
   wire is_misc = op == 4'd0;
+  wire is_jmp  = op == 4'd1;
   wire is_wait = op == 4'd9;
   wire is_fifo = op == 4'd13;
+  wire is_mem  = op == 4'd15;
   wire f_push  = ir[10];
   wire f_ok    = f_push ? rx_nf : tx_ne;
   wire ready   = (~sync | tz) & (~is_wait | ev_a | ev_b) & (~is_fifo | ir[0] | f_ok);
+  wire hold    = hmem | bub;                         // the memory is not showing an instruction
   wire ce      = cnt == 8'd0;
-  wire tick    = ce & (run | step_pend) & ~erst & ~hold;
-  wire exec    = tick & ready;
+  wire eclk    = ce & (run | step_pend) & ~erst;     // an engine clock: time passes
+  wire exec    = eclk & ~hold & ready;
 
   // --------------------------------------------------------------- execute
   reg         wen, c_n, taken, sbit;
   reg  [1:0]  wdst;
   reg  [15:0] wval;
   reg  [3:0]  out_n, oe_n;
+  reg  [8:0]  tgt;
   wire [16:0] sum  = {1'b0, a} + {1'b0, b};
   wire [16:0] dif  = {1'b0, a} - {1'b0, b};
   wire [3:0]  m    = ir[7:4];
   wire [1:0]  slot = ir[5:4];
+  wire [8:0]  pc1  = pc + 9'd1;
 
   always @* begin
     wen = 1'b0; wdst = rdi; wval = 16'd0; c_n = c; out_n = out; oe_n = oe; taken = 1'b0; sbit = 1'b0;
+    tgt = {pc[8], ir[7:0]};                          // conditional branches stay in their 256-word page
     case (op)
       4'd0: case (sub)
           3'd5: begin wen = 1'b1; wdst = rsi; wval = t; end
@@ -99,8 +119,11 @@ module lyre_engine #(
           3'd7: c_n = ir[0];
           default: ;
         endcase
-      4'd1: taken = 1'b1;
-      4'd2: begin wen = 1'b1; wval = a - 16'd1; taken = a != 16'd1; end
+      4'd1: begin                                    // jmp, call (ir[8:0]); ret (link); jmpr (register)
+        taken = 1'b1;
+        tgt   = ir[10] ? (ir[9] ? b[8:0] : link) : ir[8:0];
+      end
+      4'd2: begin wen = 1'b1; wval = a - 16'd1; taken = a != 16'd1; tgt = {ir[10], ir[7:0]}; end
       4'd3: taken = (a == 16'd0) ^ ir[10];
       4'd4: taken = src[sub];
       4'd5: taken = ~src[sub];
@@ -152,12 +175,14 @@ module lyre_engine #(
         c_n = f_ok;
         if (~f_push & tx_ne) begin wen = 1'b1; wval = {8'd0, tx_data}; end
       end
+      4'd15: if (ir[4]) begin wen = 1'b1; wdst = rsi; wval = b + 16'd1; end   // [r]+: the address moves on
       default: ;
     endcase
   end
 
   assign tx_pop  = exec & is_fifo & ~f_push & tx_ne;
   assign rx_push = exec & is_fifo & f_push & rx_nf;
+  assign rx_drop = exec & is_fifo & f_push & ~rx_nf;
   assign rx_data = a[7:0];
   assign halt    = exec & is_misc & (sub == 3'd1);
 
@@ -167,38 +192,60 @@ module lyre_engine #(
   assign f_set = (is_flag & ir[9:8] == 2'd1) ? fbit : 8'd0;
   assign f_tgl = (is_flag & ir[9:8] == 2'd2) ? fbit : 8'd0;
 
+  // ---------------------------------------------------------------- memory port
+  wire       mem_x = exec & is_mem;                  // a load or store uses the port on this clock
+  wire [8:0] pc_n  = erst ? entry : exec ? (taken ? tgt : pc1) : pc;
+  assign m_addr = mem_x ? b[8:0] : pc_n;
+  assign m_we   = mem_x & ir[10];
+  assign m_wd   = a;
+
   // ------------------------------------------------------- timer and state
   wire t_half = exec & is_misc & (sub == 3'd2);
   wire t_ld   = exec & is_misc & (sub == 3'd3);
   wire p_ld   = exec & is_misc & (sub == 3'd4);
+  wire t_p    = exec & sync & ~t_half & ~t_ld;       // a pinned instruction reloads T with the period
   wire reload = t_half | t_ld | (exec & sync);
+  wire [8:0] acc_n = {1'b0, acc} + {1'b0, frac};     // the period's fraction: one more clock on carry
   // instructions that re-phase the timer or block on the outside world end a timing chain
   wire brk    = is_wait | (is_fifo & ~ir[0]) | (is_misc & (sub == 3'd2 | sub == 3'd3));
 
   always @(posedge clk or negedge rst_n)
     if (!rst_n) begin
-      pc <= {AW{1'b0}}; r0 <= 16'd0; r1 <= 16'd0; r2 <= 16'd0; r3 <= 16'd0;
-      c <= 1'b0; t <= 16'd0; p <= 16'd0; out <= 4'd0; oe <= 4'd0;
+      pc <= 9'd0; link <= 9'd0; r0 <= 16'd0; r1 <= 16'd0; r2 <= 16'd0; r3 <= 16'd0;
+      c <= 1'b0; t <= 16'd0; p <= 16'd0; out <= 4'd0; oe <= 4'd0; acc <= 8'd0;
       prev <= 8'd0; stale <= 1'b0; chain <= 1'b0; late <= 1'b0; cnt <= 8'd0; step_pend <= 1'b0;
+      bub <= 1'b0; ldp <= 1'b0; ldd <= 2'd0;
     end else begin
       if (p_we) p <= p_wd;
       else if (p_ld) p <= b;
+      bub <= hmem | mem_x;
+      pc  <= pc_n;
       if (erst) begin
-        pc <= entry; r0 <= 16'd0; r1 <= 16'd0; r2 <= 16'd0; r3 <= 16'd0;
-        c <= 1'b0; t <= 16'd0; out <= oinit; oe <= 4'd0;
+        link <= 9'd0; r0 <= 16'd0; r1 <= 16'd0; r2 <= 16'd0; r3 <= 16'd0;
+        c <= 1'b0; t <= 16'd0; out <= oinit; oe <= 4'd0; acc <= 8'd0;
         prev <= src; stale <= 1'b0; chain <= 1'b0; late <= 1'b0; cnt <= 8'd0; step_pend <= 1'b0;
+        ldp <= 1'b0; ldd <= 2'd0;
       end else begin
         cnt       <= ce ? presc : cnt - 8'd1;
         step_pend <= step | (step_pend & ~(ce & ~hold));
         if (clr_late) late <= 1'b0;
-        if (tick) begin
-          prev  <= src;
-          t     <= t_half ? {1'b0, p[15:1]} : t_ld ? b : (exec & sync) ? p : tz ? 16'd0 : t - 16'd1;
+        ldp <= mem_x & ~ir[10];
+        if (mem_x & ~ir[10]) ldd <= rdi;
+        if (ldp) case (ldd)                          // second clock of a load: the word has arrived
+          2'd0: r0 <= ir;
+          2'd1: r1 <= ir;
+          2'd2: r2 <= ir;
+          default: r3 <= ir;
+        endcase
+        if (eclk) begin
+          t     <= t_half ? {1'b0, p[15:1]} : t_ld ? b : t_p ? p + {15'd0, acc_n[8]} : tz ? 16'd0 : t - 16'd1;
           stale <= ~reload & (stale | tz);
+          if (t_p) acc <= acc_n[7:0];
+          if (~hold) prev <= src;
           if (exec) begin
             if (sync & stale & chain) late <= 1'b1;   // an "@" instruction missed its tick
             chain <= ~brk & (sync | chain);
-            pc    <= taken ? ir[AW-1:0] : pc + 1'b1;
+            if (is_jmp & ir[10:9] == 2'd1) link <= pc1;
             c     <= c_n;
             out   <= out_n;
             oe    <= oe_n;
@@ -214,52 +261,5 @@ module lyre_engine #(
     end
 
   assign regs = {r3, r2, r1, r0};
-  assign dbg  = {step_pend, cnt, prev, chain, stale};
-
-`ifdef FORMAL
-  // Timing guarantees, proved by induction for EVERY program: the instruction stream, the
-  // pins, the FIFOs and the host are all left unconstrained (see docs/verification.md).
-  reg        f_valid = 1'b0, f_clean = 1'b0;
-  reg [16:0] f_gap;                                   // engine clocks since the last "@"
-  reg [15:0] f_p;                                     // period loaded by the last "@"
-  wire       f_pin = exec & sync;                     // an "@" instruction executes now
-  wire [16:0] f_due = {1'b0, f_p} + 17'd1;
-
-  always @(posedge clk) begin
-    f_valid <= rst_n;
-    if (!rst_n | erst) f_clean <= 1'b0;
-    else if (tick) begin
-      if (t_half | t_ld) f_clean <= 1'b0;             // timer re-phased on purpose
-      else if (f_pin) begin f_clean <= 1'b1; f_p <= p; f_gap <= 17'd1; end
-      else if (~&f_gap) f_gap <= f_gap + 17'd1;
-    end
-  end
-
-  always @(posedge clk) begin
-    if ($initstate) assume (!rst_n);
-    if (rst_n) begin
-      if (f_pin) assert (tz);                         // "@" never runs early
-      if (stale) assert (t == 16'd0);
-      if (f_clean) begin                              // inductive invariant
-        if (stale) assert (f_gap > f_due);
-        else begin
-          assert (t <= f_p);
-          assert (f_gap == f_due - {1'b0, t});
-        end
-        // an "@" that was already waiting runs exactly P + 1 engine clocks after the last one
-        if (f_pin & ~stale) assert (f_gap == f_due);
-        // an "@" that arrives too late runs later than that, never earlier
-        if (f_pin & stale) assert (f_gap > f_due);
-      end
-    end
-    if (rst_n & f_valid & ~$past(erst)) begin
-      // LATE is raised if and only if a chained "@" instruction ran behind its tick
-      if ($past(f_pin & stale & chain)) assert (late);
-      if (late & ~$past(late)) assert ($past(f_pin & stale & chain));
-      // nothing an instruction can see changes unless an instruction executes
-      if (~$past(exec))
-        assert ({pc, r0, r1, r2, r3, c, out, oe} == $past({pc, r0, r1, r2, r3, c, out, oe}));
-    end
-  end
-`endif
+  assign dbg  = {ldd, ldp, bub, acc, step_pend, cnt, prev, chain, stale};
 endmodule

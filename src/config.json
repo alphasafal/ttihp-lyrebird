@@ -17,7 +17,8 @@
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
-  "CLOCK_PERIOD": 30,
+  "//": "Lyrebird: 25 ns = 40 MHz, the clock the firmware in fw/ is written for.",
+  "CLOCK_PERIOD": 25,
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
   "//": "Lyrebird: 0.1 left 29 fast-corner hold violations after routing (run 4); 0.3 needed",
@@ -34,6 +35,65 @@
   "//": "If you need a custom clock configuration, read the following documentation first:",
   "//": "https://tinytapeout.com/faq/#how-can-i-map-an-additional-external-clock-to-one-of-the-gpios",
   "CLOCK_PORT": "clk",
+
+  "//": "======== Four IHP SRAM macros (RM_IHPSG13_1P_512x16_c2_bm_bist), one per engine ========",
+  "//": "This section, src/pdn_cfg.tcl, librelane_plugin_sram_pdn.py and odb_stripes.py follow Tiny Tapeout's",
+  "//": "example for this macro family, https://github.com/TinyTapeout/ttihp-cmos5l-sram-example (Apache-2.0).",
+
+  "//": "Insert the Project.ExtendPowerStripes step (librelane_plugin_sram_pdn.py) after the PDN generator.",
+  "meta": {
+    "flow": "Classic",
+    "substituting_steps": { "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes" }
+  },
+
+  "//": "Macro views straight from the PDK (sg13cmos5l_sram is a link to sg13g2_sram).",
+  "//": "The macros (236.8 x 191.34 um) sit along the bottom edge, flipped (FS) so that their pins, on the",
+  "//": "macro's bottom edge, face up towards the logic. x = 3.36 + k * 449.6 um: 449.6 = 10 PDN pitches,",
+  "//": "so every macro meets the power stripes (PDN_V* below) on the same columns as the first.",
+  "MACROS": {
+    "RM_IHPSG13_1P_512x16_c2_bm_bist": {
+      "instances": {
+        "core.mem0.sram": { "location": [3.36, 3.78], "orientation": "FS" },
+        "core.mem1.sram": { "location": [452.96, 3.78], "orientation": "FS" },
+        "core.mem2.sram": { "location": [902.56, 3.78], "orientation": "FS" },
+        "core.mem3.sram": { "location": [1352.16, 3.78], "orientation": "FS" }
+      },
+      "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_512x16_c2_bm_bist.gds"],
+      "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_512x16_c2_bm_bist.lef"],
+      "lib": {
+        "*_typ_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_512x16_c2_bm_bist_typ_1p20V_25C.lib"],
+        "*_fast_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_512x16_c2_bm_bist_fast_1p32V_m55C.lib"],
+        "*_slow_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_512x16_c2_bm_bist_slow_1p08V_125C.lib"]
+      }
+    }
+  },
+
+  "//": "The SRAM has two supply rails (VDD!, VDDARRAY!) and one ground rail (VSS!).",
+  "PDN_MACRO_CONNECTIONS": [
+    "core.mem0.sram VPWR VGND VDD! VSS!",
+    "core.mem0.sram VPWR VGND VDDARRAY! VSS!",
+    "core.mem1.sram VPWR VGND VDD! VSS!",
+    "core.mem1.sram VPWR VGND VDDARRAY! VSS!",
+    "core.mem2.sram VPWR VGND VDD! VSS!",
+    "core.mem2.sram VPWR VGND VDDARRAY! VSS!",
+    "core.mem3.sram VPWR VGND VDD! VSS!",
+    "core.mem3.sram VPWR VGND VDDARRAY! VSS!"
+  ],
+
+  "//": "PDN: pdngen does not connect the SRAMs; they are powered by ExtendPowerStripes instead.",
+  "PDN_CFG": "dir::pdn_cfg.tcl",
+  "//": "Extra power stripe pairs over the SRAMs' bit-cell arrays, for better power delivery to the macros.",
+  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,
+  "//": "pdngen checks the SRAMs' power connections before ExtendPowerStripes makes them, so errors are expected at this stage.",
+  "ERROR_ON_PDN_VIOLATIONS": 0,
+
+  "//": "Magic DRC flags many errors inside the SRAM macro (seen in the SG13G2 SRAM projects).",
+  "//": "The Tiny Tapeout precheck runs the full KLayout DRC deck on the final GDS instead.",
+  "RUN_MAGIC_DRC": 0,
+
+  "//": "Magic extracts the SRAM from its LEF abstract, so the power stripes crossing the macro's",
+  "//": "Metal4 obstruction show up as illegal overlaps (there is no metal there in the GDS).",
+  "ERROR_ON_ILLEGAL_OVERLAPS": 0,
 
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 
@@ -62,8 +122,12 @@
   "IO_PIN_H_LENGTH": 2,
   "IO_PIN_V_LENGTH": 2,
 
-  "PDN_VPITCH": 50.0,
+  "//": "PDN stripes matched to the SRAM's Metal4 power columns: 44.96 = 4 x 11.24 um column pitch,",
+  "//": "2.1 + 3.52 = 5.62 um from VPWR to VGND as in the macro, first VPWR stripe centred at 9.03 um.",
+  "PDN_VPITCH": 44.96,
   "PDN_VWIDTH": 2.1,
+  "PDN_VSPACING": 3.52,
+  "PDN_VOFFSET": 6.15,
 
   "//": "Clock",
   "RUN_CTS": 1,

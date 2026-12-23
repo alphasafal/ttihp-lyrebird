@@ -5,7 +5,7 @@ passes here is evidence about the firmware, not a tautology. Every model has ste
 once per clock, so the same models drive the golden model (Bench below) and the RTL (cocotb).
 A pin is ("ui"|"uo"|"uio", index).
 """
-from .isa import SP_PROG, SP_REG, R_FIFO
+from .isa import SP_PROG, SP_REG, R_FIFO, AW
 from .sim import Chip
 
 class Pads:
@@ -488,17 +488,17 @@ class Bench:
     def __init__(s, *models):
         s.chip, s.pads, s.models = Chip(), Pads(), list(models)
 
-    def tick(s, n=1, wr=None, pop=None):
+    def tick(s, n=1, wr=None, pop=None, mrd=None):
         for _ in range(n):
             s.pads.update(*s.chip.pads())
             for m in s.models:
                 m.step(s.pads)
-            s.chip.step(s.pads.ui, s.pads.uio_in(), wr, pop)
-            wr = pop = None
+            s.chip.step(s.pads.ui, s.pads.uio_in(), wr, pop, mrd=mrd)
+            wr = pop = mrd = None
 
-    def wr(s, addr, *words, space=SP_REG):
+    def wr(s, addr, *words, space=SP_REG, bcast=False):
         for i, w in enumerate(words):
-            s.tick(wr=(space, addr + (i if space == SP_PROG else 0), w))
+            s.tick(wr=(space, addr + (i if space == SP_PROG else 0), w, bcast))
 
     def rd(s, addr):
         v = s.chip.peek(addr)
@@ -506,8 +506,17 @@ class Bench:
             s.tick(pop=addr)
         return v
 
-    def load(s, image, base=0):
-        s.wr(base, *image, space=SP_PROG)
+    def load(s, image, base=0, eng=None):
+        """Write a program into one engine's memory, or (eng=None) the same image into all four."""
+        s.wr((eng or 0) << AW | base, *image, space=SP_PROG, bcast=eng is None)
+
+    def mem(s, eng, addr, n=1):
+        """Read n words of an engine's memory the way the host does (two clocks each)."""
+        out = []
+        for a in range(addr, addr + n):
+            s.tick(mrd=eng << AW | a); s.tick()
+            out.append(s.chip.mdata)
+        return out
 
     def push(s, e, *data):
         s.wr(e << 4 | R_FIFO, *data)

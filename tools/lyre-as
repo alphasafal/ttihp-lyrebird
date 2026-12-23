@@ -9,12 +9,12 @@ import argparse, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lyre.asm import assemble, listing, min_period, pinned_blocking, unchecked, AsmError
-from lyre.isa import AW
+from lyre.isa import MEM
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("source", nargs="+")
 ap.add_argument("-o", "--output", help="hex file (one word per line)")
-ap.add_argument("--clock", type=float, default=33e6, help="clock in Hz for the rate report (default 33 MHz)")
+ap.add_argument("--clock", type=float, default=40e6, help="clock in Hz for the rate report (default 40 MHz)")
 args = ap.parse_args()
 
 image = []
@@ -42,6 +42,6 @@ for name in args.source:
     for a in pinned_blocking(words, base=len(image)):
         print(f"; deadlines: the '@' at {a} also waits for the outside world: it is late if that is not ready at its tick")
     image += words
-print(f"; total {len(image)} of {1 << AW} words")
+print(f"; total {len(image)} of {MEM} words")
 if args.output:
     Path(args.output).write_text("".join(f"{w:04x}\n" for w in image))

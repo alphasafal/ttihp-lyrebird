@@ -48,8 +48,9 @@ jobs:
 
   viewer:
     needs: gds
-    # GitHub Pages is not available for private repositories on the free plan
-    if: ${{ !github.event.repository.private }}
+    # GitHub Pages is not available for private repositories on the free plan; only the main
+    # branch publishes, so a layout run on another branch does not replace the published viewer
+    if: ${{ !github.event.repository.private && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-26.04
     permissions:
       pages: write # to deploy to Pages

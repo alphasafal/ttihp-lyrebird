@@ -9,29 +9,37 @@ from .isa import *
 M16 = 0xFFFF
 
 class Unit:
-    """One engine plus its configuration registers and its two host FIFOs."""
+    """One engine, its memory, its configuration registers and its two host FIFOs."""
 
     def __init__(s):
-        s.run, s.rst, s.entry, s.presc, s.insel, s.od, s.oinit, s.p = 0, 1, 0, 0, [0] * 4, 0, 0, 0
-        s.pc = s.c = s.t = s.out = s.oe = s.prev = 0
+        s.run, s.rst, s.entry, s.presc, s.frac, s.insel, s.od, s.oinit, s.p = 0, 1, 0, 0, 0, [0] * 4, 0, 0, 0
+        s.pc = s.c = s.t = s.out = s.oe = s.prev = s.link = s.acc = 0
         s.stale = s.chain = s.late = s.cnt = s.step_pend = 0
         s.r, s.tx, s.rx = [0] * 4, [], []
-        s.taken = False                 # did the last executed instruction jump (for coverage)
+        s.tx_ovf = s.rx_ovf = 0
+        # The memory is synchronous: `dout` is the word it read on the previous clock edge.
+        # Normally that is the instruction at pc. After any other use of the memory (a load or
+        # store of the engine, or an access by the host) it is not, and the engine sits out
+        # one clock while the memory reads the instruction again: `bub`.
+        s.mem, s.dout, s.bub, s.ldp, s.ldd = [0] * MEM, 0, 0, 0, 0
+        s.taken = s.carry = False       # the last executed instruction: jumped; stretched the period (for coverage)
 
     def state(s):
         return dict(pc=s.pc, r=tuple(s.r), t=s.t, p=s.p, out=s.out, oe=s.oe, c=s.c, late=s.late,
                     stale=s.stale, chain=s.chain, prev=s.prev, cnt=s.cnt, step=s.step_pend,
-                    txn=len(s.tx), rxn=len(s.rx))
+                    link=s.link, acc=s.acc, bub=s.bub, ldp=s.ldp, ldd=s.ldd,
+                    txn=len(s.tx), rxn=len(s.rx), txo=s.tx_ovf, rxo=s.rx_ovf)
 
-    def step(s, mem, insrc, wr, pop, flag, hold=False):
+    def step(s, insrc, wr, pop, flag, hmem=None):
         """wr: (reg, data) host write landing on this edge or None; pop: host pops RX fifo;
-        flag: [clr, set, tgl] masks, accumulated across engines.
+        flag: [clr, set, tgl] masks, accumulated across engines;
+        hmem: host access to this engine's memory on this edge: ('r' | 'w', address, data).
         Returns the instruction word executed on this edge, or None."""
         tx_ne, rx_nf = int(bool(s.tx)), int(len(s.rx) < FIFO_DEPTH)
         inb = sum((insrc >> s.insel[k] & 1) << k for k in range(4))
         tz = int(s.t == 0)
         src = inb | tz << 4 | tx_ne << 5 | rx_nf << 6 | s.c << 7
-        ir = mem[s.pc]
+        ir = s.dout
         sync, op, sub, rd, rs = ir >> 15, ir >> 11 & 15, ir >> 8 & 7, ir >> 8 & 3, ir & 3
         a, b = s.r[rd], s.r[rs]
 
@@ -42,40 +50,58 @@ class Unit:
         fpush, fnb = ir >> 10 & 1, ir & 1
         fok = rx_nf if fpush else tx_ne
         ready = (not sync or tz) and (op != 9 or evA or evB) and (op != 13 or fnb or fok)
+        # Held: the memory is not showing this engine an instruction. Time still passes.
+        hold = hmem is not None or s.bub
         ce = s.cnt == 0
-        tick = ce and (s.run or s.step_pend) and not s.rst and not hold
-        ex = tick and ready
+        eclk = ce and (s.run or s.step_pend) and not s.rst          # an engine clock
+        ex = eclk and not hold and ready
+        mem_ex = bool(ex and op == 15)
         w_ctrl = wr[1] if wr and wr[0] == R_CTRL else 0
         do_pop = do_push = halt = False
-        push_byte = a & 255
+        push_byte, old_dout = a & 255, s.dout
 
         if s.rst:
             s.pc, s.r, s.c, s.t, s.out, s.oe, s.prev = s.entry, [0] * 4, 0, 0, s.oinit, 0, src
-            s.stale = s.chain = s.late = s.cnt = s.step_pend = 0
-            s.tx, s.rx = [], []
+            s.stale = s.chain = s.late = s.cnt = s.step_pend = s.link = s.acc = s.ldp = s.ldd = 0
+            s.tx, s.rx, s.tx_ovf, s.rx_ovf = [], [], 0, 0
         else:
             s.cnt = s.presc if ce else s.cnt - 1
             s.step_pend = int(bool(w_ctrl & 4) or (s.step_pend and not (ce and not hold)))
             if w_ctrl & 8:
                 s.late = 0
-            if tick:
+            if wr and wr[0] == R_FSTAT:                       # write 1 to clear
+                if wr[1] & RX_OVF: s.rx_ovf = 0
+                if wr[1] & TX_OVF: s.tx_ovf = 0
+            if s.ldp:                                         # second clock of a load
+                s.r[s.ldd] = old_dout
+            s.ldp = 0
+            if eclk:
                 misc = op == 0
                 t_half, t_ld = ex and misc and sub == 2, ex and misc and sub == 3
                 reload = t_half or t_ld or (ex and sync)
                 brk = op == 9 or (op == 13 and not fnb) or (misc and sub in (2, 3))
-                t_n = (s.p >> 1 if t_half else b if t_ld else s.p if ex and sync
+                carry = 0
+                if ex and sync and not t_half and not t_ld:   # fractional part of the period
+                    carry, s.acc = (s.acc + s.frac) >> 8, (s.acc + s.frac) & 255
+                    s.carry = bool(carry)
+                t_n = (s.p >> 1 if t_half else b if t_ld else (s.p + carry) & M16 if ex and sync
                        else 0 if tz else s.t - 1)
                 stale_n = 0 if reload else int(s.stale or tz)
                 if ex:
                     wen, wdst, wval, c_n, out_n, oe_n, taken = False, rd, 0, s.c, s.out, s.oe, False
+                    pc1, tgt = (s.pc + 1) % MEM, s.pc & 256 | ir & 255   # branches stay in their page
                     if op == 0:
                         if sub == 1: halt = True
                         elif sub == 4: s.p = b
                         elif sub == 5: wen, wdst, wval = True, rs, s.t
                         elif sub == 6: wen, wdst, wval = True, rs, inb
                         elif sub == 7: c_n = ir & 1
-                    elif op == 1: taken = True
-                    elif op == 2: wen, wval, taken = True, (a - 1) & M16, a != 1
+                    elif op == 1:
+                        k, taken = ir >> 9 & 3, True
+                        tgt = (ir & 511, ir & 511, s.link, b & 511)[k]   # jmp, call, ret, jmpr
+                        if k == 1: s.link = pc1
+                    elif op == 2:
+                        wen, wval, taken, tgt = True, (a - 1) & M16, a != 1, (ir >> 10 & 1) << 8 | ir & 255
                     elif op == 3: taken = (a == 0) != bool(ir >> 10 & 1)
                     elif op == 4: taken = bool(src >> sub & 1)
                     elif op == 5: taken = not src >> sub & 1
@@ -125,56 +151,76 @@ class Unit:
                         c_n = fok
                         do_pop, do_push = not fpush and tx_ne, fpush and rx_nf
                         if do_pop: wen, wval = True, s.tx[0]
+                        if fpush and not rx_nf: s.rx_ovf = 1              # a non-blocking push lost its byte
                     elif op == 14:
                         if (ir >> 8 & 3) < 3: flag[ir >> 8 & 3] |= 1 << (ir & 7)
+                    elif op == 15:                                        # ldm / stm: the data moves below
+                        if ir >> 4 & 1: wen, wdst, wval = True, rs, (b + 1) & M16
+                        if not ir >> 10 & 1: s.ldp, s.ldd = 1, rd
                     if sync and s.stale and s.chain: s.late = 1
                     s.chain = 0 if brk else int(sync or s.chain)
                     s.taken = bool(taken)
-                    s.pc = (ir if taken else s.pc + 1) & ((1 << AW) - 1)
+                    s.pc = tgt if taken else pc1
                     if wen: s.r[wdst] = wval
                     s.c, s.out, s.oe = c_n, out_n, oe_n
-                s.prev, s.t, s.stale = src, t_n, stale_n
+                s.t, s.stale = t_n, stale_n
+                if not hold:
+                    s.prev = src
+
+        # the memory port on this edge: the host first, then the engine's data, else the next instruction
+        if hmem is not None:
+            if hmem[0] == 'w': s.mem[hmem[1]] = hmem[2]
+            else: s.dout = s.mem[hmem[1]]
+        elif mem_ex:
+            if ir >> 10 & 1: s.mem[b & (MEM - 1)] = a
+            else: s.dout = s.mem[b & (MEM - 1)]
+        else:
+            s.dout = s.mem[s.pc]
+        s.bub = int(hmem is not None or mem_ex)
 
         # host side of this clock edge (host writes win over the engine)
         if not s.rst:                       # FIFOs are held empty while the engine is in reset
             tx_room, rx_any = len(s.tx) < FIFO_DEPTH, bool(s.rx)
             if do_pop: s.tx = s.tx[1:]
-            if wr and wr[0] == R_FIFO and tx_room: s.tx = s.tx + [wr[1] & 255]
+            if wr and wr[0] == R_FIFO:
+                if tx_room: s.tx = s.tx + [wr[1] & 255]
+                else: s.tx_ovf = 1                            # the host wrote to a full FIFO
             if pop and rx_any: s.rx = s.rx[1:]
             if do_push: s.rx = s.rx + [push_byte]
         if halt: s.run = 0
         if wr:
             reg, d = wr
             if reg == R_CTRL: s.run, s.rst = d & 1, d >> 1 & 1
-            elif reg == R_ENTRY: s.entry = d & ((1 << AW) - 1)
+            elif reg == R_ENTRY: s.entry = d & (MEM - 1)
             elif reg == R_PERIOD: s.p = d
-            elif reg == R_PRESC: s.presc = d & 255
+            elif reg == R_PRESC: s.presc, s.frac = d & 255, d >> 8
             elif reg == R_INSEL: s.insel[:3] = [d & 31, d >> 5 & 31, d >> 10 & 31]
             elif reg == R_INSEL2: s.insel[3], s.od, s.oinit = d & 31, d >> 8 & 15, d >> 12
         return ir if ex else None
 
     def read(s, reg, in4=0):
         """Value the host sees when reading a unit register (combinational)."""
-        if reg == R_CTRL: return s.pc << 8 | s.c << 5 | s.late << 4 | s.rst << 1 | s.run
+        if reg == R_CTRL: return s.pc << 7 | s.c << 5 | s.late << 4 | s.rst << 1 | s.run
         if reg == R_ENTRY: return s.entry
         if reg == R_PERIOD: return s.p
-        if reg == R_PRESC: return s.presc
+        if reg == R_PRESC: return s.frac << 8 | s.presc
         if reg == R_INSEL: return s.insel[0] | s.insel[1] << 5 | s.insel[2] << 10
         if reg == R_INSEL2: return s.insel[3] | s.od << 8 | s.oinit << 12
         if reg == R_FIFO: return 0x8000 | s.rx[0] if s.rx else 0
-        if reg == R_FSTAT: return len(s.rx) << 4 | len(s.tx)
+        if reg == R_FSTAT: return s.rx_ovf << 15 | s.tx_ovf << 14 | len(s.rx) << 8 | len(s.tx)
         if R_R0 <= reg < R_R0 + 4: return s.r[reg - R_R0]
         if reg == R_T: return s.t
         if reg == R_IO: return in4 << 8 | s.oe << 4 | s.out
+        if reg == R_LINK: return s.link
         return 0
 
 
 class Chip:
     def __init__(s):
         s.u = [Unit() for _ in range(N_ENG)]
-        s.mem = [0] * (1 << AW)
         s.pinmap = [0] * 16
         s.flags = s.ui_s1 = s.ui_s = s.uio_s1 = s.uio_s = 0
+        s.mdata, s.mcap = 0, None       # host read of a memory word: register, and whose word is due
         s.cycle, s.executed = 0, [None] * N_ENG
 
     # ------------------------------------------------------------ outputs
@@ -197,22 +243,29 @@ class Chip:
         return s.ui_s | s.uio_s << 8 | (s.pads()[0] | miso << 3) << 16 | s.flags << 24
 
     # --------------------------------------------------------------- clock
-    def step(s, ui=0, uio=0xFF, wr=None, pop=None, miso=0, progrd=False):
+    def step(s, ui=0, uio=0xFF, wr=None, pop=None, miso=0, mrd=None):
         """One rising clock edge. ui/uio: pad values sampled by this edge.
-        wr: (space, addr, data) host write landing on this edge; pop: REG address whose read
-        was committed on this edge (FIFO pop); progrd: the host is reading program memory, which
-        borrows engine 0's fetch port (engine 0 is frozen if it is stopped)."""
+        wr: (space, addr, data[, broadcast]) host write landing on this edge. In the memory
+        space addr = engine << 9 | word, and broadcast writes the word to all four engines.
+        pop: REG address whose read was committed on this edge (FIFO pop).
+        mrd: memory address the host reads on this edge; the word is in `mdata` two edges later."""
         insrc, flag = s._insrc(miso), [0, 0, 0]
+        if s.mcap is not None:
+            s.mdata = s.u[s.mcap].dout
+        s.mcap = mrd >> AW if mrd is not None else None
         for e, u in enumerate(s.u):
             mine = lambda ad: ad is not None and ad >> 4 == e
             uwr = (wr[1] & 15, wr[2]) if wr and wr[0] == SP_REG and mine(wr[1]) else None
-            s.executed[e] = u.step(s.mem, insrc, uwr, mine(pop) and pop & 15 == R_FIFO, flag,
-                                   hold=e == 0 and progrd and not u.run)
+            hmem = None
+            if wr and wr[0] == SP_PROG and (len(wr) > 3 and wr[3] or wr[1] >> AW == e):
+                hmem = ('w', wr[1] & (MEM - 1), wr[2])
+            elif mrd is not None and mrd >> AW == e:
+                hmem = ('r', mrd & (MEM - 1), 0)
+            s.executed[e] = u.step(insrc, uwr, mine(pop) and pop & 15 == R_FIFO, flag, hmem)
         s.flags = (s.flags & ~flag[0] | flag[1]) ^ flag[2]
-        if wr:
-            sp, ad, d = wr
-            if sp == SP_PROG: s.mem[ad & ((1 << AW) - 1)] = d
-            elif ad >> 4 == R_PINMAP >> 4: s.pinmap[ad & 15] = d & 127
+        if wr and wr[0] == SP_REG:
+            ad, d = wr[1], wr[2]
+            if ad >> 4 == R_PINMAP >> 4: s.pinmap[ad & 15] = d & 127
             elif ad == R_FLAGS: s.flags = d & 255
         s.ui_s, s.ui_s1, s.uio_s, s.uio_s1 = s.ui_s1, ui & 255, s.uio_s1, uio & 255
         s.cycle += 1

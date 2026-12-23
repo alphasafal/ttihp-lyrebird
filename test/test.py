@@ -13,7 +13,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, Timer
 
 from lyre.isa import *
-from lyre.isa import OPS, MISC, ALU, SRC, EVT, SACT
+from lyre.isa import OPS, MISC, JMP, ALU, SRC, EVT, SACT
 from lyre.asm import assemble, link, min_period
 from lyre.sim import Chip
 from lyre.models import Pads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming
@@ -22,9 +22,11 @@ from pathlib import Path
 FW = lambda n: (Path(__file__).resolve().parent.parent / "fw" / (n + ".s")).read_text()
 CS, SCK, MOSI = ("ui", 0), ("ui", 1), ("ui", 2)
 RST_SYNC = 2          # clocks between rst_n going high and the chip leaving reset
-FIELDS = [("pc", 8), ("r0", 16), ("r1", 16), ("r2", 16), ("r3", 16), ("t", 16), ("p", 16),
+FIELDS = [("pc", 9), ("r0", 16), ("r1", 16), ("r2", 16), ("r3", 16), ("t", 16), ("p", 16),
           ("out", 4), ("oe", 4), ("c", 1), ("late", 1), ("stale", 1), ("chain", 1), ("prev", 8),
-          ("cnt", 8), ("step", 1), ("txn", 3), ("rxn", 3), ("run", 1), ("rst", 1)]
+          ("cnt", 8), ("step", 1), ("link", 9), ("acc", 8), ("bub", 1), ("ldp", 1), ("ldd", 2),
+          ("txn", 5), ("rxn", 5), ("run", 1), ("rst", 1), ("txo", 1), ("rxo", 1)]
+DBG_W = 176           # bits of the debug vector per engine
 
 
 class Env:
@@ -72,17 +74,21 @@ class Env:
                 m.step(s.pads)
             d.ui_in.value, d.uio_ext.value = s.pads.ui, s.pads.ext
             if s.iss and s.n >= 6 + RST_SYNC:             # mirror the host port's bus activity
-                wr = pop = None
+                wr = pop = mrd = None
+                space, addr = int(c.h_space.value), int(c.h_addr.value)
                 if int(c.h_wr.value):
-                    wr = (int(c.h_space.value), int(c.h_addr.value), int(c.h_wdata.value))
+                    wr = (space, addr if space == SP_PROG else addr & 255, int(c.h_wdata.value), int(c.h_bcast.value))
                 if int(c.h_pop.value):
-                    pop = int(c.h_addr.value)
+                    pop = addr & 255
+                if int(c.h_mrd.value):
+                    mrd = addr
                 before = [(u.out, u.oe) for u in s.iss.u]
-                s.iss.step(s.pads.ui, s.pads.uio_in(), wr, pop, miso=uo >> 3 & 1, progrd=int(c.h_progrd.value))
+                s.iss.step(s.pads.ui, s.pads.uio_in(), wr, pop, miso=uo >> 3 & 1, mrd=mrd)
                 if s.cov is not None:
                     for u, w, pre in zip(s.iss.u, s.iss.executed, before):
                         s.cov.update(bins(w, u, pre) if w is not None else [])
-                        s.cov.update([("tx level", len(u.tx)), ("rx level", len(u.rx)), ("late", u.late)])
+                        s.cov.update([("tx level", len(u.tx)), ("rx level", len(u.rx)), ("late", u.late),
+                                      ("tx overflow", u.tx_ovf), ("rx overflow", u.rx_ovf), ("held", u.bub)])
 
     def _compare(s, uo, uio_o, uio_oe):
         """RTL state after the last clock edge must equal the golden model's."""
@@ -90,7 +96,7 @@ class Env:
         for e, u in enumerate(s.iss.u):
             exp = u.state()
             exp.update(r0=u.r[0], r1=u.r[1], r2=u.r[2], r3=u.r[3], run=u.run, rst=u.rst)
-            v = dbg >> (144 * e)
+            v = dbg >> (DBG_W * e)
             for name, width in FIELDS:
                 got, v = v & ((1 << width) - 1), v >> width
                 if got != exp[name]:
@@ -142,15 +148,17 @@ class Env:
         await s.wait(s.half if gap is None else gap)
         return rx
 
-    async def wr(s, addr, *words, space=SP_REG):
-        await s.xfer([0x80 | space, addr] + [b for w in words for b in (w >> 8, w & 255)])
+    async def wr(s, addr, *words, space=SP_REG, bcast=False):
+        """Memory addresses are engine << 9 | word; bcast writes the words to all four engines."""
+        await s.xfer([0x80 | bcast << 4 | (addr >> 8) << 1 | space, addr & 255] + [b for w in words for b in (w >> 8, w & 255)])
 
     async def rd(s, addr, n=1, space=SP_REG):
-        r = (await s.xfer([space, addr] + [0] * (2 * n)))[2:]
+        r = (await s.xfer([(addr >> 8) << 1 | space, addr & 255] + [0] * (2 * n)))[2:]
         return [r[2 * i] << 8 | r[2 * i + 1] for i in range(n)]
 
-    async def load(s, image, base=0):
-        await s.wr(base, *image, space=SP_PROG)
+    async def load(s, image, base=0, eng=None):
+        """Write a program into one engine's memory, or (eng=None) the same image into all four."""
+        await s.wr((eng or 0) << AW | base, *image, space=SP_PROG, bcast=eng is None)
 
     async def push(s, e, *data):
         await s.wr(e << 4 | R_FIFO, *data)
@@ -210,28 +218,46 @@ async def test_two_line_receiver(dut):
 def rnd(n):
     return [random.randrange(256) for _ in range(n)]
 
+def rnd16(n):
+    return [random.randrange(1 << 16) for _ in range(n)]
+
 
 @cocotb.test()
 async def test_host_port(dut):
     """ID, register read-back, program memory write and read-back."""
     env = await Env(dut).start()
     assert await env.rd(R_ID) == [ID]
-    image = [random.randrange(1 << 16) for _ in range(1 << AW)]
-    await env.load(image)
-    assert await env.rd(0, len(image), space=SP_PROG) == image
-    for addr, val in ((R_ENTRY, 0x55), (R_PERIOD, 0xBEEF), (R_PRESC, 0xA5), (R_INSEL, 0x7ABC),
+    image = [random.randrange(1 << 16) for _ in range(MEM)]
+    await env.load(image)                                    # the same words into all four memories
+    assert await env.rd(0, MEM, space=SP_PROG) == image
+    for e in (1, 2, 3):
+        assert await env.rd(maddr(e, 250), 12, space=SP_PROG) == image[250:262]
+    own = [rnd16(6) for _ in range(4)]                       # then different words in each
+    for e in (2, 0, 3, 1):
+        await env.load(own[e], base=509 - 3 * e, eng=e)
+    for e in range(4):
+        exp = list(image)
+        exp[509 - 3 * e:515 - 3 * e] = own[e][:3 + 3 * e]
+        assert await env.rd(maddr(e, 490), 22, space=SP_PROG) == exp[490:512], e
+    # a write that runs past the end of one memory continues in the next engine's
+    assert await env.rd(maddr(1, 0), 3, space=SP_PROG) == own[0][3:] and await env.rd(maddr(2, 0), 1, space=SP_PROG) == image[:1]
+    for addr, val in ((R_ENTRY, 0x155), (R_PERIOD, 0xBEEF), (R_PRESC, 0x3CA5), (R_INSEL, 0x7ABC),
                       (R_INSEL2, 0x5A1F), (0x30 | R_PERIOD, 0x1234), (R_PINMAP + 9, 0x6B), (R_FLAGS, 0xC3)):
         await env.wr(addr, val)
         assert await env.rd(addr) == [val], hex(addr)
     pins = (await env.rd(R_PINS))[0]
     assert pins >> 8 == 0xFF and pins & 8                    # pulled-up uio pads, UART RX idle
     assert await env.pop(0) is None
-    # Reading program memory borrows engine 0's fetch port, so it is only valid while engine 0
-    # is stopped. If the host does it anyway the engine must not notice (lock-step checks that).
+    # Reading or writing an engine's memory while it runs takes the memory away from it for
+    # two clocks per word and disturbs nothing else (lock-step checks that).
     await env.load(assemble("top: addi r0, 1\n xor r1, r0\n addi r2, 1\n addi r3, 2\n jmp top")[0])
-    await env.setup(0, 0, 0)                                 # undo the register tests above
-    await env.rd(0x20, 4, space=SP_PROG)
-    assert (await env.rd(R_CTRL))[0] & 1
+    for e in range(4):
+        await env.setup(e, 0, (0, 1, 5, 0)[e], presc=(0, 0, 0, 3)[e])   # undoes the register tests above
+    for e in range(4):
+        assert await env.rd(maddr(e, 0x20), 4, space=SP_PROG) == image[0x20:0x24]
+        await env.load([0x1234 + e], base=300, eng=e)
+        assert (await env.rd(e << 4 | R_CTRL))[0] & 1
+    assert await env.rd(maddr(3, 300), 1, space=SP_PROG) == [0x1237]
 
 
 @cocotb.test()
@@ -246,7 +272,7 @@ async def test_host_port_corner_cases(dut):
         await env.wait(d)
         await env.wr(R_CTRL, 4)                              # one step, on the next prescaler tick
         await env.rd(1, 6, space=SP_PROG)
-        assert (await env.rd(R_CTRL))[0] >> 8 == 1           # the step happened ...
+        assert (await env.rd(R_CTRL))[0] >> 7 == 1           # the step happened ...
         assert await env.rd(R_R0) == [0x11]                  # ... and ran address 0, not the word being read
     await env.load(assemble("ldi r0, 0x5A\npush r0\nldi r0, 0xA5\npush r0\nhalt")[0])
     await env.setup(0, 0, 0)
@@ -295,11 +321,15 @@ async def test_uart(dut):
         await env.until(lambda: drv.idle)
         await env.wait(2 * div)
         assert await env.recv(1, 4) == data, (div, err)
-    drv.send(*range(0x41, 0x47))                                         # six frames, nobody reading
+    data = list(range(0x41, 0x44 + FIFO_DEPTH))                          # three frames too many, nobody reading
+    drv.send(*data)
     await env.until(lambda: drv.idle)
     await env.wait(2 * div)
-    assert (await env.rd(R_FLAGS))[0] & 0x80, "overrun flag"
-    assert await env.recv(1, 4) == [0x41, 0x42, 0x43, 0x44]
+    assert (await env.rd(R_FLAGS))[0] & 0x80, "overrun flag set by the firmware"
+    assert (await env.rd(0x10 | R_FSTAT))[0] == RX_OVF | FIFO_DEPTH << 8, "overrun flag of the FIFO"
+    await env.wr(0x10 | R_FSTAT, RX_OVF)                                 # write 1 to clear
+    assert (await env.rd(0x10 | R_FSTAT))[0] == FIFO_DEPTH << 8
+    assert await env.recv(1, FIFO_DEPTH) == data[:FIFO_DEPTH]
     drv.send(0x5A)                                                       # still in step
     assert await env.recv(1, 1) == [0x5A] and await env.pop(1) is None
 
@@ -364,7 +394,7 @@ async def test_all_protocols_at_once(dut):
     i2c = I2cTarget(("uio", 6), ("uio", 7), 0x50)
     env = await Env(dut).start(mon, drv, spi, i2c)
     image, entry = link({"tx": FW("uart_tx"), "rx": FW("uart_rx"), "spi": FW("spi_cpha0"), "i2c": FW("i2c_ctrl")})
-    dut._log.info(f"image: {len(image)} of {1 << AW} words")
+    dut._log.info(f"image: {len(image)} of {MEM} words")
     await env.load(image)
     await env.setup(0, entry["tx"], div - 1, oinit=1, pins={4: 0})
     await env.setup(1, entry["rx"], div - 1, ins=(UI(3), 0, 0, 0))
@@ -397,7 +427,7 @@ async def test_four_more_protocols(dut):
     kbd = Ps2Dev(clk=("uio", 2), data=("uio", 3), half=30)
     env = await Env(dut).start(leds, ow, spi, kbd)
     image, entry = link({n: FW(n) for n in ("ws2812", "onewire", "spi_target", "ps2_rx")})
-    dut._log.info(f"image: {len(image)} of {1 << AW} words")
+    dut._log.info(f"image: {len(image)} of {MEM} words")
     await env.load(image)
     await env.setup(0, entry["ws2812"], tick - 1, pins={5: 0})
     await env.setup(1, entry["onewire"], us - 1, ins=(UIO(5), 0, 0, 0), od=1, oinit=1, pins={13: 0})
@@ -436,15 +466,17 @@ async def test_i2c_target(dut):
     await env.until(lambda: ctl.idle)
     assert ctl.acks == [False, True, True, True, True] and ctl.got == [0x11, 0x22]
     assert await env.recv(1, 2) == [0xDE, 0xAD]
-    ctl.start(); ctl.write(0x42 << 1)                               # host not reading: 4 fit,
-    for x in (1, 2, 3, 4, 5):                                       # the fifth must be NACKed
+    ctl.start(); ctl.write(0x42 << 1)                               # host not reading: the FIFO fills,
+    for x in range(1, FIFO_DEPTH + 2):                              # the byte after that must be NACKed
         ctl.write(x)
     ctl.stop()
     await env.until(lambda: ctl.idle)
-    assert ctl.acks[5:] == [True] * 5 + [False] and await env.recv(1, 4) == [1, 2, 3, 4]
+    assert ctl.acks[5:] == [True] * (FIFO_DEPTH + 1) + [False]
+    assert await env.recv(1, FIFO_DEPTH) == list(range(1, FIFO_DEPTH + 1))
     ctl.start(); ctl.write(0x42 << 1); ctl.write(0x99); ctl.stop()  # and the bus still works
     await env.until(lambda: ctl.idle)
-    assert ctl.acks[11:] == [True, True] and await env.recv(1, 1) == [0x99]
+    del ctl.acks[5:7 + FIFO_DEPTH]
+    assert ctl.acks[5:] == [True, True] and await env.recv(1, 1) == [0x99]
     await env.push(1, 0x11)                                         # a controller that ACKs its
     ctl.start(); ctl.write(0x42 << 1 | 1); ctl.read(); ctl.stop()   # last byte and then stops
     await env.until(lambda: ctl.idle)
@@ -453,7 +485,7 @@ async def test_i2c_target(dut):
     ctl.start(); ctl.write(0x42 << 1 | 1); ctl.read(); ctl.read()   # a read cut short by ...
     ctl.start(); ctl.write(0x42 << 1); ctl.write(0x77); ctl.stop()  # ... a repeated START
     await env.until(lambda: ctl.idle)
-    assert ctl.acks[13:] == [True, False, False, True, True, True], ctl.acks[13:]
+    assert ctl.acks[7:] == [True, False, False, True, True, True], ctl.acks[7:]
     assert ctl.got[2:] == [0x11, 0x00, 0xFF] and await env.recv(1, 1) == [0x77]
 
 
@@ -502,11 +534,11 @@ async def test_deadline_monitor_and_debug(dut):
         await env.wr(R_CTRL, 4)                              # step
         seen.append([(await env.rd(R_R0 + i))[0] for i in range(3)])
     assert seen[-1] == [0x3412, 0x3411, 0x1134], seen
-    assert (await env.rd(R_CTRL))[0] >> 8 == 5
+    assert (await env.rd(R_CTRL))[0] >> 7 == 5
     await env.wr(R_CTRL, 1)                                  # let it run into the HALT
     await env.wait(4)
     ctrl = (await env.rd(R_CTRL))[0]
-    assert ctrl >> 8 == 6 and not ctrl & 1, "HALT must stop the engine after itself"
+    assert ctrl >> 7 == 6 and not ctrl & 1, "HALT must stop the engine after itself"
 
 
 @cocotb.test()
@@ -539,7 +571,7 @@ async def test_host_races(dut):
     await env.setup(1, 0, 0x8000)
     await env.wait(20)
     assert await env.rd(0x10 | R_PERIOD) == [0x8000] and await env.rd(0x10 | R_R0 + 1) == [0x8001]
-    assert (await env.rd(0x10 | R_FSTAT))[0] == 0x30
+    assert (await env.rd(0x10 | R_FSTAT))[0] == 3 << 8
     assert await env.recv(1, 3) == [0xA0, 0xA1, 0xA2]
 
     # 3. Engines set, clear and toggle the same flag on the same clock while the host writes
@@ -571,15 +603,15 @@ async def test_host_races(dut):
         await env.setup(e, 4 * e, (0, 3, 17, 60)[e])
     for i in range(80):
         a = random.randrange(16)
-        await env.wr(a, random.choice((loop, alt))[a % 4], space=SP_PROG)
+        await env.wr(a, random.choice((loop, alt))[a % 4], space=SP_PROG, bcast=True)
         if i % 10 == 9:                                      # also while held in reset
             e = random.randrange(4)
             await env.wr(e << 4 | R_CTRL, 2)
-            await env.wr(4 * e + random.randrange(3), alt[random.randrange(3)], space=SP_PROG)
+            await env.wr(4 * e + random.randrange(3), alt[random.randrange(3)], space=SP_PROG, bcast=True)
             await env.wr(e << 4 | R_CTRL, 1)
     # The word at pc of a stopped engine is replaced, then single-stepped: the new one runs.
     await env.wr(0 << 4 | R_CTRL, 0)
-    pc = (await env.rd(R_CTRL))[0] >> 8
+    pc = (await env.rd(R_CTRL))[0] >> 7
     await env.wr(pc, assemble("ldi r3, 0xA5")[0][0], space=SP_PROG)
     await env.wr(R_CTRL, 4)
     await env.wait(4)
@@ -591,13 +623,16 @@ def bins(w, u, pre):
     """Coverage bins hit by engine u executing instruction word w. Besides which variant ran,
     this records what it did: pre is (outputs, directions) before the clock."""
     op, b = w >> 11 & 15, w & 0x7FF
-    out = [("op", OPS[op] if op < 15 else "RSVD", "@" if w >> 15 else "free")]
+    out = [("op", OPS[op], "@" if w >> 15 else "free"), ("page", u.pc >> 8)]
+    if w >> 15 and not (op == 0 and b >> 8 in (2, 3)): out.append(("period stretched", u.carry))
     out += [("output", "rise")] * bool(u.out & ~pre[0]) + [("output", "fall")] * bool(~u.out & pre[0])
     out += [("direction", "drive")] * bool(u.oe & ~pre[1]) + [("direction", "release")] * bool(~u.oe & pre[1])
     if 2 <= op <= 5: out.append(("branch", OPS[op], "taken" if u.taken else "not taken"))
     if op == 9: out.append(("wait fired", "B" if u.c else "A"))
     if op == 13 and b & 1: out.append(("fifo nb", "push" if b >> 10 else "pull", "ok" if u.c else "refused"))
     if op == 0: out.append(("misc", MISC[b >> 8]))
+    elif op == 1: out.append(("jump", JMP[b >> 9]))
+    elif op == 15: out.append(("mem", "stm" if b >> 10 else "ldm", "[r]+" if b >> 4 & 1 else "[r]"))
     elif op == 8: out.append(("alu", ALU[b >> 4 & 15] if (b >> 4 & 15) < len(ALU) else "rsvd"))
     elif op == 9: out += [("wait type", EVT[b >> 5 & 3]), ("wait source", SRC[b >> 7 & 7])]
     elif op == 10: out.append(("pin", ("out", "dir", "tgl", "reg")[b >> 8 & 3]))
@@ -609,7 +644,9 @@ def bins(w, u, pre):
     return out
 
 ALL_BINS = set(
-    [("op", o, k) for o in OPS + ["RSVD"] for k in ("@", "free")]
+    [("op", o, k) for o in OPS for k in ("@", "free")] + [("page", 0), ("page", 1)]
+    + [("jump", j) for j in JMP] + [("mem", o, a) for o in ("ldm", "stm") for a in ("[r]", "[r]+")]
+    + [(k, v) for k in ("tx overflow", "rx overflow", "held", "period stretched") for v in (0, 1)]
     + [("misc", m) for m in MISC if m != "halt"] + [("alu", a) for a in ALU + ["rsvd"]]
     + [("wait type", t) for t in EVT] + [("wait source", x) for x in SRC]
     + [("pin", k) for k in ("out", "dir", "tgl", "reg")]
@@ -617,7 +654,7 @@ ALL_BINS = set(
        for n in ("ns", "shift") for a in ("none", "clr", "set", "tgl")]
     + [("fifo", d, k) for d in ("push", "pull") for k in ("nb", "blocking")]
     + [("flag", k) for k in ("clr", "set", "tgl", "rsvd")]
-    + [(f, n) for f in ("tx level", "rx level") for n in range(5)] + [("late", 0), ("late", 1)]
+    + [(f, n) for f in ("tx level", "rx level") for n in range(FIFO_DEPTH + 1)] + [("late", 0), ("late", 1)]
     + [("output", k) for k in ("rise", "fall")] + [("direction", k) for k in ("drive", "release")]
     + [("branch", o, k) for o in ("DJNZ", "JZ", "JHI", "JLO") for k in ("taken", "not taken")]
     + [("wait fired", k) for k in "AB"]
@@ -630,10 +667,8 @@ def random_word(n_words):
     if random.random() < 0.08:
         w = random.randrange(1 << 16)
     else:
-        op = random.choice([0, 1, 2, 3, 4, 5, 6, 6, 7, 8, 8, 8, 9, 10, 10, 11, 11, 11, 11, 12, 12, 12, 12, 13, 13, 14])
+        op = random.choice([0, 1, 1, 2, 3, 4, 5, 6, 6, 7, 8, 8, 8, 9, 10, 10, 11, 11, 11, 11, 12, 12, 12, 12, 13, 13, 14, 15, 15])
         w = (random.random() < 0.3) << 15 | op << 11 | random.randrange(1 << 11)
-        if op in (1, 2, 3, 4, 5):
-            w = w & ~0xFF | random.randrange(n_words)
     if w >> 11 & 15 == 0 and w >> 8 & 7 == 1:
         w ^= 1 << 8
     return w
@@ -659,7 +694,15 @@ def sweep_groups():
     pin = lambda kind, mask, val: 10 << 11 | kind << 8 | mask << 4 | val
     m = random.randrange(1, 16)
     g += [[pin(1, 15, 15), pin(1, m, 0)], [pin(0, 15, 15), pin(0, m, 0)]]   # drive/release, set/clear
-    g += [[13 << 11 | 1 << 10 | r4() << 8 | 1] * 5]                         # non-blocking push until full
+    g += [[13 << 11 | 1 << 10 | r4() << 8 | 1] * (FIFO_DEPTH + 1)]          # non-blocking push until full
+    ldw = lambda r, f: [lambda i: 6 << 11 | r << 8 | f(i) & 255, lambda i: 6 << 11 | 1 << 10 | r << 8 | f(i - 1) >> 8]
+    jm = lambda kind, rel: (lambda i: bit() | 1 << 11 | kind << 9 | i + rel)
+    g += [[jm(1, 2), jm(0, 2), bit() | 1 << 11 | 2 << 9]]                   # call, and the ret comes back
+    g += [ldw(r, lambda i: i + 3) + [bit() | 1 << 11 | 3 << 9 | r] for r in (r4(),)]   # jmpr to the next word
+    for st in (0, 1):                                                       # ldm / stm, [r] and [r]+,
+        for inc in (0, 1):                                                  # at the top of the memory
+            ra = r4()
+            g += [ldw(ra, lambda i: random.randrange(MEM - 16, MEM)) + [bit() | 15 << 11 | st << 10 | r4() << 8 | inc << 4 | ra]]
     g += [[6 << 11 | r << 8 | n, 2 << 11 | r << 8] for r, n in ((r4(), 1), (r4(), 2))]     # djnz falls through / jumps
     g += [[6 << 11 | r << 8 | n, 3 << 11 | r << 8] for r, n in ((r4(), 0), (r4(), 1))]     # jz jumps / falls through
     g += [[7 << 8 | c, o << 11 | 7 << 8] for c in (0, 1) for o in (4, 5)]                   # jhi/jlo on C, both ways
@@ -667,7 +710,8 @@ def sweep_groups():
     g += [[9 << 11 | (5 << 2 | 1) << 5 | (5 << 2 | 1), 13 << 11 | r4() << 8 | 1]]            # wait for host data, pull nb
     for o in range(16):                                      # every opcode, pinned and free-running
         body = {9: random.randrange(32) << 5 | tick_hi, 13: random.randrange(8) << 8 | 1,
-                0: random.choice([0, 2, 5, 6, 7]) << 8 | r4()}.get(o, random.randrange(1 << 11))
+                0: random.choice([0, 2, 5, 6, 7]) << 8 | r4(), 1: random.randrange(2) << 9,
+                15: random.randrange(1 << 10)}.get(o, random.randrange(1 << 11))   # loads only: a store could hit the sweep
         g += [[s << 15 | o << 11 | body] for s in (0, 1)]
     random.shuffle(g)
     return g
@@ -675,8 +719,157 @@ def sweep_groups():
 def sweep_program(groups, n):
     """Lay groups out from address 0; branches go to the next word so execution stays linear."""
     words = [w for grp in groups for w in grp]
-    words = [w & ~0xFF | i + 1 if 1 <= (w >> 11 & 15) <= 5 else w for i, w in enumerate(words)]
+    words = [w(i) if callable(w) else w for i, w in enumerate(words)]
+    def linear(i, w):                                        # jmp, call, djnz, jz, jhi, jlo: to the next word
+        op = w >> 11 & 15
+        if op == 1 and w >> 10 & 1 or not 1 <= op <= 5: return w           # ret and jmpr go where they go
+        if op == 1: return w if w & 511 else w | i + 1                     # (targets set above are kept)
+        return w & ~0x4FF | (i + 1) >> 8 << 10 | (i + 1) & 255 if op == 2 else w & ~0xFF | (i + 1) & 255
+    words = [linear(i, w) for i, w in enumerate(words)]
+    assert len(words) < 250, "the sweep must stay inside the first page"
     return words + [1 << 11 | random.randrange(n)]
+
+
+@cocotb.test()
+async def test_memory_calls_and_pages(dut):
+    """Loads and stores, tables, call and return, a computed jump, both pages of the memory."""
+    env = await Env(dut).start()
+    src = """
+            ldi   r1, tab
+            ldm   r0, [r1]+         ; 0x1234
+            push  r0                ; -> 0x34
+            ldm   r2, [r1]          ; 0xBEEF
+            swap  r2
+            push  r2                ; -> 0xBE
+            ldi   r3, buf
+            stm   r0, [r3]+         ; buf[0] = 0x1234
+            stm   r2, [r3]          ; buf[1] = 0xEFBE
+            call  inc
+            push  r0                ; -> 0x35
+            ldi   r1, there
+            jmpr  r1
+            halt
+    there:  ldi   r0, 0x77
+            push  r0                ; -> 0x77
+            jmp   far               ; into the second page
+    inc:    addi  r0, 1
+            ret
+    tab:    .word 0x1234
+            .word 0xBEEF
+    buf:    .word 0
+            .word 0
+            .org  300
+    far:    ldi   r1, 3
+    spin:   addi  r0, 1             ; a loop and conditional branches inside page 1
+            djnz  r1, spin
+            cmpi  r0, 0x7A
+            jnc   bad
+            call  inc               ; a call from page 1 into page 0 and back
+            push  r0                ; -> 0x7B
+            ldw   r1, 511
+            ldm   r2, [r1]+         ; the last word; the address wraps to 0 (512 is masked)
+            push  r2                ; -> 0xC3
+            ldm   r2, [r1]          ; word 0 again: the first instruction
+            stm   r2, [r3]          ; buf[1] = that
+            halt
+    bad:    ldi   r0, 0xEE
+            push  r0
+            halt
+            .org  511
+            .word 0x5AC3
+    """
+    image, sym = assemble(src)
+    await env.load(image, eng=2)
+    await env.setup(2, 0, 0)
+    assert await env.recv(2, 6) == [0x34, 0xBE, 0x35, 0x77, 0x7B, 0xC3]
+    await env.wait(8)
+    assert await env.rd(maddr(2, sym["buf"]), 2, space=SP_PROG) == [0x1234, image[0]]
+    assert await env.rd(0x20 | R_LINK) == [sym["far"] + 6]
+    ctrl = (await env.rd(0x20 | R_CTRL))[0]
+    assert ctrl >> 7 == sym["bad"] and not ctrl & 1           # halted just before "bad"
+
+    # A load or store takes two clocks. Inside a chain of pinned instructions that is seen by
+    # the deadline monitor like any other code: here it fits PERIOD = 2 and not PERIOD = 1.
+    chain = assemble("ldi r1, 100\ntop: @ nop\n ldm r0, [r1]\n @ nop\n stm r0, [r1]\n jmp top")
+    assert min_period(chain[0]) == (3, 3)                     # stm (2 clocks) + jmp before the next '@'
+    await env.restart()
+    await env.load(chain[0] + [0] * 100)
+    for e, period in ((0, 3), (1, 2), (2, 2), (3, 3)):
+        await env.setup(e, 0, period, presc=(0, 0, 3, 1)[e])
+    await env.wait(400)
+    late = [(await env.rd(e << 4 | R_CTRL))[0] >> 4 & 1 for e in range(4)]
+    assert late == [0, 1, 0, 0], late                         # with a prescaler the second clock is hidden
+
+    # The host reads and writes the memory of an engine that is itself loading and storing.
+    await env.restart()
+    await env.load(assemble("ldi r1, 64\ntop: ldm r0, [r1]\n addi r0, 1\n stm r0, [r1]+\n cmpi r1, 80\n jnc top\n ldi r1, 64\n jmp top")[0] + [0] * 100)
+    for e in range(4):
+        await env.setup(e, 0, 0, presc=(0, 0, 1, 2)[e])
+    for _ in range(40):
+        e = random.randrange(4)
+        if random.random() < 0.5: await env.rd(maddr(e, random.randrange(60, 84)), random.randrange(1, 4), space=SP_PROG)
+        else: await env.wr(maddr(e, random.randrange(64, 80)), *rnd16(random.randrange(1, 3)), space=SP_PROG)
+        await env.wait(random.randrange(9))
+    a = await env.rd(maddr(0, 64), 16, space=SP_PROG)         # the counters keep moving
+    await env.wait(600)
+    assert a != await env.rd(maddr(0, 64), 16, space=SP_PROG)
+
+
+class EdgeTimes:
+    """Clock numbers at which a pin changes."""
+    def __init__(s, pin):
+        s.pin, s.t, s.last, s.edges = pin, 0, None, []
+    def step(s, p):
+        v = p.get(s.pin)
+        if s.last is not None and v != s.last:
+            s.edges.append(s.t)
+        s.last, s.t = v, s.t + 1
+
+
+@cocotb.test()
+async def test_fractional_period(dut):
+    """PERIOD has a fraction: every FRAC/256 of the reloads take one clock more, so the average
+    spacing of pinned instructions is PERIOD + 1 + FRAC/256 clocks and no edge is more than
+    one clock from the ideal grid."""
+    mon = EdgeTimes(("uo", 4))
+    env = await Env(dut).start(mon)
+    await env.load(assemble("top: @ tgl 0\n jmp top")[0])
+    for period, frac in ((3, 128), (25, 171), (7, 0), (2, 255), (12, 1)):
+        await env.wr(R_CTRL, 2)
+        await env.wr(R_PERIOD, period); await env.wr(R_PRESC, frac << 8)
+        await env.wr(R_PINMAP + 4, pinmap(0, 0)); await env.wr(R_CTRL, 1)
+        await env.wait(40)
+        mon.edges.clear()
+        await env.wait(600 * (period + 2))
+        e = mon.edges
+        gaps = {b - a for a, b in zip(e, e[1:])}
+        ideal = period + 1 + frac / 256
+        assert gaps <= {period + 1, period + 2} and (frac == 0) == (gaps == {period + 1}), (period, frac, gaps)
+        assert all(abs(t - e[0] - k * ideal) < 1 for k, t in enumerate(e)), (period, frac)
+        assert (await env.rd(R_PRESC))[0] == frac << 8 and not (await env.rd(R_CTRL))[0] & 16
+
+
+@cocotb.test()
+async def test_fifo_depth_and_overflow(dut):
+    """Sixteen bytes each way; a byte that does not fit is dropped and remembered."""
+    env = await Env(dut).start()
+    await env.load(assemble("go: wait in0.hi\n ldi r1, 20\nfill: mov r0, r1\n push r0, nb\n djnz r1, fill\n"
+                            "drain: pull r0\n push r0\n jmp drain")[0])
+    await env.setup(0, 0, 0, ins=(UI(4), 0, 0, 0))
+    data = rnd(FIFO_DEPTH + 2)
+    await env.push(0, *data)                                  # two too many
+    assert (await env.rd(R_FSTAT))[0] == TX_OVF | FIFO_DEPTH
+    await env.wr(R_FSTAT, RX_OVF)                             # clearing the other flag changes nothing
+    assert (await env.rd(R_FSTAT))[0] == TX_OVF | FIFO_DEPTH
+    await env.wr(R_FSTAT, TX_OVF)
+    assert (await env.rd(R_FSTAT))[0] == FIFO_DEPTH
+    env.pads.put(("ui", 4), 1)                                # the engine now pushes 20 bytes: four are lost
+    await env.wait(80)
+    assert (await env.rd(R_FSTAT))[0] == RX_OVF | FIFO_DEPTH << 8 | FIFO_DEPTH - 1   # it has pulled one byte and waits
+    await env.wr(R_FSTAT, RX_OVF | TX_OVF)
+    assert await env.recv(0, FIFO_DEPTH) == list(range(20, 20 - FIFO_DEPTH, -1))
+    assert await env.recv(0, FIFO_DEPTH) == data[:FIFO_DEPTH]     # and then the host's own bytes come back
+    assert (await env.rd(R_FSTAT))[0] == 0 and await env.pop(0) is None
 
 
 @cocotb.test()
@@ -739,7 +932,7 @@ async def test_corner_values_and_collisions(dut):
         await env.wr(0x20 | R_CTRL, 2)
         await env.wr(0x20 | R_CTRL, 4)
         await env.wait(20)
-        assert (await env.rd(0x20 | R_CTRL))[0] >> 8 == 0 and (await env.rd(0x20 | R_R0))[0] == 0
+        assert (await env.rd(0x20 | R_CTRL))[0] >> 7 == 0 and (await env.rd(0x20 | R_R0))[0] == 0
 
 
 @cocotb.test()
@@ -895,7 +1088,7 @@ async def test_random_programs_lockstep(dut):
                     p.put(("ui", k) if k < 8 else ("uio", k - 8), random.getrandbits(1))
 
         await env.restart(Noise())
-        n = 1 << AW
+        n = MEM
         head = sweep_program(sweep[r::rounds], n)
         await env.load(head + [random_word(n) for _ in range(n - len(head))])
         for k in range(16):
@@ -905,14 +1098,21 @@ async def test_random_programs_lockstep(dut):
             await env.wr(b | R_ENTRY, random.randrange(n) if e else 0)   # engine 0 runs the sweep
             # engine 0 is fast so its sweep is over long before the host starts interfering
             await env.wr(b | R_PERIOD, random.choice([0, 1, 2, 3, 5, 9, 40] if e else [0, 1, 2, 3]))
-            await env.wr(b | R_PRESC, random.choice([0, 0, 0, 1, 2]) if e else 0)
+            await env.wr(b | R_PRESC, random.choice([0, 0, 0, 1, 2]) | random.choice([0, 0, 77, 128, 255]) << 8 if e else r % 2 * 0x9000)
             await env.wr(b | R_INSEL, random.randrange(1 << 15))
             await env.wr(b | R_INSEL2, random.randrange(1 << 16) & 0xFF1F)
             await env.wr(b | R_CTRL, 1)
         await env.push(0, *rnd(2))                           # the sweep waits for host data once
         for _ in range(60):                                  # host traffic while engines run
             e, what = random.randrange(4), random.random()
-            if what < 0.35: await env.push(e, *rnd(random.randrange(1, 4)))
+            if what < 0.05:                                  # more than fits, to an engine that is not pulling
+                await env.wr(e << 4 | R_CTRL, 0)
+                await env.push(e, *rnd(FIFO_DEPTH + 3))
+                await env.wr(e << 4 | R_FSTAT, random.choice([0, TX_OVF, RX_OVF, TX_OVF | RX_OVF]))
+                await env.wr(e << 4 | R_CTRL, 1)
+            elif what < 0.12: await env.rd(maddr(e, random.randrange(MEM)), random.randrange(1, 4), space=SP_PROG)
+            elif what < 0.16: await env.wr(maddr(e, random.randrange(MEM)), *[random_word(n) for _ in range(random.randrange(1, 3))], space=SP_PROG)
+            elif what < 0.35: await env.push(e, *rnd(random.randrange(1, 4)))
             elif what < 0.62: await env.pop(e)
             elif what < 0.70: await env.wr(e << 4 | R_CTRL, random.choice([0, 1, 1, 1, 5, 9]))
             elif what < 0.93:                                # restart the engine somewhere else
@@ -921,7 +1121,7 @@ async def test_random_programs_lockstep(dut):
                 await env.wr(e << 4 | R_CTRL, 2)
                 await env.wr(e << 4 | R_CTRL, 1)
             elif what < 0.95: await env.wr(R_FLAGS, random.randrange(256))
-            elif what < 0.98: await env.rd(e << 4 | random.randrange(14))   # debug reads disturb nothing
+            elif what < 0.98: await env.rd(e << 4 | random.randrange(16))   # debug reads disturb nothing
             else: await env.wait(random.randrange(200))
     missing = sorted(ALL_BINS - set(env.cov), key=str)
     dut._log.info(f"lock-step: {env.checked} clocks compared, 4 engines each, {rounds} random programs, "

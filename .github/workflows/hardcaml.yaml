@@ -2,6 +2,7 @@ name: hardcaml
 # Build the Hardcaml engine, generate its Verilog, and prove it equal to src/lyre_engine.v.
 on:
   push:
+    branches: [main]
     paths: ["hardcaml/**", "src/lyre_engine.v", "formal/equiv.*", ".github/workflows/hardcaml.yaml"]
   workflow_dispatch:
 jobs:

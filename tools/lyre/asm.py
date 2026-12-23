@@ -1,6 +1,6 @@
 """Lyrebird assembler, disassembler and static deadline checker."""
 import ast, operator, re
-from .isa import OP, OPS, MISC, ALU, SRC, EVT, SACT, AW
+from .isa import OP, OPS, MISC, JMP, ALU, SRC, EVT, SACT, AW, MEM, PAGE
 
 class AsmError(Exception):
     pass
@@ -28,8 +28,9 @@ def _eval(expr, sym):
     except SyntaxError:
         raise AsmError(f"bad expression '{expr}'")
 
-def _encode(mn, a, E):
-    """One mnemonic -> list of (opcode name, 11-bit body). E evaluates an expression."""
+def _encode(mn, a, E, at=0):
+    """One mnemonic -> list of (opcode name, 11-bit body). E evaluates an expression; `at` is
+    the address of the instruction (conditional branches reach only their own page)."""
     def need(lo, hi=None):
         if not lo <= len(a) <= (lo if hi is None else hi):
             raise AsmError(f"'{mn}' takes {lo}{'' if hi in (None, lo) else '-' + str(hi)} operand(s)")
@@ -51,7 +52,18 @@ def _encode(mn, a, E):
         if k not in EVT:
             raise AsmError(f"event must be <src>.<{'|'.join(EVT)}>, got '{t}'")
         return S(s) << 2 | EVT.index(k)
-    A = lambda t: N(t, 0, (1 << AW) - 1)
+    A = lambda t: N(t, 0, MEM - 1)                 # jmp, call: anywhere
+    def AP(t):                                      # conditional branches: 8 bits, same page
+        v = A(t)
+        if v // PAGE != at // PAGE:
+            raise AsmError(f"'{mn}' at {at} cannot reach {v}: conditional branches stay inside their "
+                           f"{PAGE}-word page (use the opposite condition around a jmp)")
+        return v % PAGE
+    def MA(t):                                      # memory operand: [r] or [r]+
+        m = re.fullmatch(r"\[\s*(r[0-3])\s*\](\+?)", t)
+        if not m:
+            raise AsmError(f"expected [r] or [r]+, got '{t}'")
+        return (m[2] == "+") << 4 | R(m[1])
     slot = lambda t: N(t, 0, 3)
 
     if mn in ("nop", "halt", "thalf"):
@@ -60,16 +72,22 @@ def _encode(mn, a, E):
         need(1); return [("MISC", MISC.index(mn) << 8 | R(a[0]))]
     if mn in ("clc", "sec"):
         need(0); return [("MISC", 7 << 8 | (mn == "sec"))]
-    if mn == "jmp":
-        need(1); return [("JMP", A(a[0]))]
+    if mn in ("jmp", "call"):
+        need(1); return [("JMP", JMP.index(mn) << 9 | A(a[0]))]
+    if mn == "ret":
+        need(0); return [("JMP", 2 << 9)]
+    if mn == "jmpr":
+        need(1); return [("JMP", 3 << 9 | R(a[0]))]
     if mn == "djnz":
-        need(2); return [("DJNZ", R(a[0]) << 8 | A(a[1]))]
+        need(2); v = A(a[1]); return [("DJNZ", (v >> 8) << 10 | R(a[0]) << 8 | v & 255)]
     if mn in ("jz", "jnz"):
-        need(2); return [("JZ", (mn == "jnz") << 10 | R(a[0]) << 8 | A(a[1]))]
+        need(2); return [("JZ", (mn == "jnz") << 10 | R(a[0]) << 8 | AP(a[1]))]
     if mn in ("jhi", "jlo"):
-        need(2); return [(mn.upper(), S(a[0]) << 8 | A(a[1]))]
+        need(2); return [(mn.upper(), S(a[0]) << 8 | AP(a[1]))]
     if mn in ("jc", "jnc"):
-        need(1); return [("JHI" if mn == "jc" else "JLO", 7 << 8 | A(a[0]))]
+        need(1); return [("JHI" if mn == "jc" else "JLO", 7 << 8 | AP(a[0]))]
+    if mn in ("ldm", "stm"):
+        need(2); return [("MEM", (mn == "stm") << 10 | R(a[0]) << 8 | MA(a[1]))]
     if mn in ("ldi", "ldih"):
         need(2); return [("LDI", (mn == "ldih") << 10 | R(a[0]) << 8 | N(a[1], 0, 255))]
     if mn == "ldw":
@@ -137,6 +155,12 @@ def assemble(text, base=0, sym=None):
             mn = mn.lower()
             if mn == ".equ":
                 sym[a[0]] = _eval(a[1], sym); continue
+            if mn == ".org":                     # continue at a later address; the gap is zeros
+                to = _eval(a[0], sym)
+                if to < pc:
+                    raise AsmError(f".org {to} is behind the current address {pc}")
+                lines += [(no, False, ".word", ["0"], k) for k in range(pc, to)]
+                pc = to; continue
             lines.append((no, sync, mn, a, pc))
             pc += 2 if mn == "ldw" else 1
         except AsmError as e:
@@ -146,12 +170,12 @@ def assemble(text, base=0, sym=None):
         try:
             if mn == ".word":
                 words.append(_eval(a[0], sym) & 0xFFFF); continue
-            for i, (op, body) in enumerate(_encode(mn, a, lambda t: _eval(t, sym))):
+            for i, (op, body) in enumerate(_encode(mn, a, lambda t: _eval(t, sym), at)):
                 words.append((sync and i == 0) << 15 | OP[op] << 11 | body)
         except AsmError as e:
             raise AsmError(f"line {no}: {e}") from None
-    if base + len(words) > 1 << AW:
-        raise AsmError(f"program does not fit: ends at {base + len(words)} > {1 << AW}")
+    if base + len(words) > MEM:
+        raise AsmError(f"program does not fit: ends at {base + len(words)} > {MEM}")
     return words, sym
 
 def link(sources):
@@ -166,6 +190,7 @@ def link(sources):
 def disasm(w):
     op, b, r, rs = w >> 11 & 15, w & 0x7FF, f"r{w >> 8 & 3}", f"r{w & 3}"
     sub, adr = b >> 8, b & 255
+    jmp = (f"jmp {b & 511}", f"call {b & 511}", "ret", f"jmpr {rs}")[b >> 9]
     def shift(n):
         o = [f"r{b >> 8 & 3}", "msb" if b >> 10 else "lsb", str(b >> 4 & 3)]
         o += ["w16"] * (b >> 7 & 1) + ["ns"] * (b >> 6 & 1)
@@ -174,11 +199,11 @@ def disasm(w):
     ev = lambda e: f"{SRC[e >> 2]}.{EVT[e & 3]}"
     s = {
         0: lambda: MISC[sub] + (f" {rs}" if 3 <= sub <= 6 else f" {b & 1}" if sub == 7 else ""),
-        1: lambda: f"jmp {adr}",
-        2: lambda: f"djnz {r}, {adr}",
-        3: lambda: f"{'jnz' if b >> 10 else 'jz'} {r}, {adr}",
-        4: lambda: f"jhi {SRC[sub]}, {adr}",
-        5: lambda: f"jlo {SRC[sub]}, {adr}",
+        1: lambda: jmp,
+        2: lambda: f"djnz {r}, {(b >> 10) << 8 | adr}",
+        3: lambda: f"{'jnz' if b >> 10 else 'jz'} {r}, +{adr}",
+        4: lambda: f"jhi {SRC[sub]}, +{adr}",
+        5: lambda: f"jlo {SRC[sub]}, +{adr}",
         6: lambda: f"{'ldih' if b >> 10 else 'ldi'} {r}, {adr}",
         7: lambda: f"cmpi {r}, {adr}" if b >> 10 else f"addi {r}, {(adr ^ 128) - 128}",
         8: lambda: f"{ALU[b >> 4 & 15] if (b >> 4 & 15) < len(ALU) else 'alu?'} {r}, {rs}",
@@ -187,18 +212,26 @@ def disasm(w):
         11: lambda: shift("sho"), 12: lambda: shift("shi"),
         13: lambda: f"{'push' if b >> 10 else 'pull'} {r}" + (", nb" if b & 1 else ""),
         14: lambda: f"{('clrf', 'setf', 'tglf', 'flag?')[b >> 8 & 3]} {b & 7}",
-        15: lambda: "rsvd",
+        15: lambda: f"{'stm' if b >> 10 else 'ldm'} {r}, [{rs}]{'+' * (b >> 4 & 1)}",
     }[op]()
     return ("@ " if w >> 15 else "  ") + s
 
 # ------------------------------------------------- static deadline analysis
-def _succ(pc, w):
-    op, t = w >> 11 & 15, w & ((1 << AW) - 1)
-    nxt = (pc + 1) & ((1 << AW) - 1)
-    if op == OP["JMP"]: return [t]
-    if op in (OP["DJNZ"], OP["JZ"], OP["JHI"], OP["JLO"]): return [nxt, t]
+def _succ(pc, w, rets=()):
+    """Addresses that can follow the instruction w at pc; None when they cannot be known
+    (jmpr). `rets`: the addresses after every call, which is where a ret may go."""
+    op, nxt = w >> 11 & 15, (pc + 1) % MEM
+    if op == OP["JMP"]:
+        k = w >> 9 & 3
+        return [w & (MEM - 1)] if k < 2 else list(rets) if k == 2 else None
+    if op == OP["DJNZ"]: return [nxt, (w >> 10 & 1) << 8 | w & 255]
+    if op in (OP["JZ"], OP["JHI"], OP["JLO"]): return [nxt, pc // PAGE * PAGE | w & 255]
     if op == OP["MISC"] and (w >> 8 & 7) == 1: return []          # halt
     return [nxt]
+
+def _clocks(w):
+    """Chip clocks an instruction takes: a load or store has a second clock."""
+    return 2 if w >> 11 & 15 == OP["MEM"] else 1
 
 def _breaks(w):
     """Instructions that re-phase or block: they end a timing chain (see docs/architecture.md)."""
@@ -214,28 +247,34 @@ def min_period(words, base=0, through_fifo=False):
     With through_fifo, a blocking pull/push counts as one ordinary instruction: the bound then
     says what keeps the bit grid across it when the FIFO is ready (LATE does not watch that).
 
-    Between two consecutive '@' instructions there may be at most P free-running instructions.
+    Between two consecutive '@' instructions there may be at most P clocks of free-running
+    instructions (one each; two for ldm and stm).
     This is a safe bound, not always the exact minimum. Returns (P, addr_of_worst_@); P is None
     when the analysis cannot bound a path: a loop with no '@', wait or blocking FIFO access
     (it does not count loop iterations, so a short djnz loop also gives None).
     Being reached in time is all it promises: see pinned_blocking()."""
     n, memo = len(words), {}
     INF = float("inf")
+    rets = [base + i + 1 for i, w in enumerate(words) if w >> 9 & 0x3F == OP["JMP"] << 2 | 1]
     def cost(j, stack):
-        """Longest run of non-sync instructions from j up to the next '@' (-1: chain ends)."""
+        """Most clocks of non-sync instructions from j up to the next '@' (-1: chain ends)."""
         if not 0 <= j - base < n: return -1
         w = words[j - base]
         if w >> 15: return 0
-        if (_breaks(w) and not (through_fifo and _fifo_blocks(w))) or not _succ(j, w): return -1
+        nxt = _succ(j, w, rets)
+        if nxt is None: return INF                                   # jmpr: target unknown
+        if (_breaks(w) and not (through_fifo and _fifo_blocks(w))) or not nxt: return -1
         if j in stack: return INF
         if j not in memo:
-            sub = [cost(k, stack | {j}) for k in _succ(j, w)]
-            memo[j] = max(-1 if c < 0 else c + 1 for c in sub)
+            sub = [cost(k, stack | {j}) for k in nxt]
+            memo[j] = max(-1 if c < 0 else c + _clocks(w) for c in sub)
         return memo[j]
     worst, at = 0, None
     for i, w in enumerate(words):
         if w >> 15 and not _breaks(w):
-            c = max((cost(k, frozenset()) for k in _succ(base + i, w)), default=-1)
+            nxt = _succ(base + i, w, rets)
+            c = INF if nxt is None else max((cost(k, frozenset()) for k in nxt), default=-1)
+            if c >= 0: c += _clocks(w) - 1                           # the second clock of a pinned ldm/stm
             if c > worst: worst, at = c, base + i
     return (None if worst == INF else worst), at
 
@@ -263,11 +302,11 @@ def unchecked(words, base=0):
         if not 0 <= j - base < n or j in seen: return None
         w = words[j - base]
         if w >> 15: return 0
-        sub = [g for k in _succ(j, w) if (g := gap(k, seen | {j})) is not None]
-        return min(sub) + 1 if sub else None
+        sub = [g for k in (_succ(j, w) or []) if (g := gap(k, seen | {j})) is not None]
+        return min(sub) + _clocks(w) if sub else None
     for i, w in enumerate(words):
         if w >> 11 & 15 == OP["WAIT"] and 4 in (w >> 7 & 7, w >> 2 & 7):
-            g = [x for k in _succ(base + i, w) if (x := gap(k, frozenset())) is not None]
+            g = [x for k in (_succ(base + i, w) or []) if (x := gap(k, frozenset())) is not None]
             if g and min(g) + (w >> 15) > 0:
                 notes.append(f"the wait at {base + i} can end on the tick; the next '@' then runs {min(g)} instruction"
                              f"{'s' * (min(g) != 1)} after the tick and restarts the timer there: spacing PERIOD + 1 + {min(g)},"

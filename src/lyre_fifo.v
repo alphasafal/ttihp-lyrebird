@@ -1,29 +1,31 @@
 /*
- * Lyrebird: 4-entry byte FIFO between the host port and an engine.
+ * Lyrebird: 16-entry byte FIFO between the host port and an engine.
  * SPDX-License-Identifier: Apache-2.0
  */
 `default_nettype none
 
-module lyre_fifo (
-    input  wire       clk,
-    input  wire       rst_n,
-    input  wire       clr,
-    input  wire       push,
-    input  wire       pop,
-    input  wire [7:0] din,
-    output wire [7:0] dout,
-    output wire       ne,     // not empty
-    output wire       nf,     // not full
-    output wire [2:0] level
+module lyre_fifo #(
+    parameter LG = 4          // depth = 2**LG
+) (
+    input  wire        clk,
+    input  wire        rst_n,
+    input  wire        clr,
+    input  wire        push,
+    input  wire        pop,
+    input  wire [7:0]  din,
+    output wire [7:0]  dout,
+    output wire        ne,     // not empty
+    output wire        nf,     // not full
+    output wire [LG:0] level
 );
-  reg [7:0] m[0:3];
-  reg [1:0] wp, rp;
-  reg [2:0] n;
+  reg [7:0]    m[0:(1<<LG)-1];
+  reg [LG-1:0] wp, rp;
+  reg [LG:0]   n;
   wire do_push = push & nf;
   wire do_pop  = pop & ne;
 
-  assign ne    = n != 3'd0;
-  assign nf    = ~n[2];
+  assign ne    = n != {(LG + 1) {1'b0}};
+  assign nf    = ~n[LG];
   assign level = n;
   assign dout  = m[rp];
 
@@ -31,12 +33,12 @@ module lyre_fifo (
 
   always @(posedge clk or negedge rst_n)
     if (!rst_n) begin
-      wp <= 2'd0; rp <= 2'd0; n <= 3'd0;
+      wp <= {LG{1'b0}}; rp <= {LG{1'b0}}; n <= {(LG + 1) {1'b0}};
     end else if (clr) begin
-      wp <= 2'd0; rp <= 2'd0; n <= 3'd0;
+      wp <= {LG{1'b0}}; rp <= {LG{1'b0}}; n <= {(LG + 1) {1'b0}};
     end else begin
-      if (do_push) wp <= wp + 2'd1;
-      if (do_pop) rp <= rp + 2'd1;
-      n <= n + {2'd0, do_push} - {2'd0, do_pop};
+      if (do_push) wp <= wp + 1'b1;
+      if (do_pop) rp <= rp + 1'b1;
+      n <= n + {{LG{1'b0}}, do_push} - {{LG{1'b0}}, do_pop};
     end
 endmodule

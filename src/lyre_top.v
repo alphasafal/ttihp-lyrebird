@@ -1,15 +1,12 @@
 /*
  * Lyrebird: a time-triggered protocol emulator.
- * N engines share one program memory; any engine output slot can drive any output pin and
- * any engine input slot can listen to any pin, output or flag.
+ * Four engines, each with its own 512-word memory for code and data; any engine output slot
+ * can drive any output pin and any engine input slot can listen to any pin, output or flag.
  * SPDX-License-Identifier: Apache-2.0
  */
 `default_nettype none
 
-module lyre_top #(
-    parameter N  = 4,  // engines (1..4)
-    parameter AW = 7   // program memory = 2**AW words
-) (
+module lyre_top (
     input  wire       clk,
     input  wire       rst_n,
     input  wire [7:0] ui_in,
@@ -18,7 +15,7 @@ module lyre_top #(
     output wire [7:0] uio_out,
     output wire [7:0] uio_oe
 );
-  localparam [15:0] ID = 16'h4C59;  // "LY"
+  localparam [15:0] ID = 16'h4C32;  // "L2"
 
   // ----------------------------------------------------------- reset
   // Reset is applied at once (asynchronously) but released in step with the clock, so no
@@ -39,63 +36,73 @@ module lyre_top #(
     end
 
   // ---------------------------------------------------------------- host port
-  wire        h_wr, h_pop, h_space, h_progrd, miso;
-  wire [7:0]  h_addr;
+  wire        h_wr, h_pop, h_space, h_bcast, h_mrd, miso;
+  wire [10:0] h_addr;
   wire [15:0] h_wdata;
   reg  [15:0] h_rdata;
   lyre_host host (
       .clk(clk), .rst_n(rst_ni), .csn(ui_s[0]), .sck(ui_s[1]), .mosi(ui_s[2]), .miso(miso),
-      .wr(h_wr), .pop(h_pop), .space(h_space), .progrd(h_progrd),
+      .wr(h_wr), .pop(h_pop), .space(h_space), .bcast(h_bcast), .mrd(h_mrd),
       .addr(h_addr), .wdata(h_wdata), .rdata(h_rdata));
 
-  // ----------------------------------------------------------- program memory
-  reg [15:0] mem[0:(1<<AW)-1];
-  always @(posedge clk) if (h_wr & ~h_space) mem[h_addr[AW-1:0]] <= h_wdata;
-
-  // ------------------------------------------------------------------ engines
+  // ------------------------------------------------------- engines and memories
   reg  [7:0]      flags;
   wire [31:0]     insrc = {flags, uo_out, uio_s, ui_s};
   wire [15:0]     out_all, oe_all, od_all;     // [4*engine + slot]
-  wire [16*4-1:0] rd_all;
+  wire [16*4-1:0] rd_all, ir_all, mwd_all;
+  wire [9*4-1:0]  ma_all;
+  wire [3:0]      mwe_all;
   wire [8*4-1:0]  fclr_all, fset_all, ftgl_all;
-  wire [15:0]     ir0;
   /* verilator lint_off UNUSEDSIGNAL */
-  wire [144*4-1:0] dbg;
+  wire [176*4-1:0] dbg;
   /* verilator lint_on UNUSEDSIGNAL */
+
+  // The host reaches an engine's memory through the engine's own port: a write (to one engine,
+  // or to all four at once) or a read takes the port for one clock.
+  wire       h_mwr = h_wr & ~h_space;
+  wire [3:0] hm_wr = {4{h_mwr}} & ({4{h_bcast}} | (4'd1 << h_addr[10:9]));
+  wire [3:0] hm_rd = {4{h_mrd}} & (4'd1 << h_addr[10:9]);
+  wire [3:0] hmem  = hm_wr | hm_rd;
 
   genvar g;
   generate
     for (g = 0; g < 4; g = g + 1) begin : u
-      if (g < N) begin : on
-        wire          sel = h_space & (h_addr[7:4] == g);
-        wire          run;
-        wire [AW-1:0] pc;
-        // engine 0 lends its fetch port to the host for program read-back while it is stopped,
-        // and is frozen meanwhile so that a pending single step cannot run the borrowed word
-        wire          lend = (g == 0) & h_progrd & ~run;
-        wire [AW-1:0] fa = lend ? h_addr[AW-1:0] : pc;
-        wire [15:0]   ir = mem[fa];
-        lyre_unit #(.AW(AW)) unit (
-            .clk(clk), .rst_n(rst_ni), .wr(h_wr & sel), .pop(h_pop & sel), .hold(lend), .ra(h_addr[3:0]),
-            .wd(h_wdata), .rd(rd_all[16*g+:16]), .pc(pc), .ir(ir), .insrc(insrc),
-            .out(out_all[4*g+:4]), .oe(oe_all[4*g+:4]), .od(od_all[4*g+:4]),
-            .f_clr(fclr_all[8*g+:8]), .f_set(fset_all[8*g+:8]), .f_tgl(ftgl_all[8*g+:8]),
-            .run(run), .dbg(dbg[144*g+:144]));
-        if (g == 0) begin : port0
-          assign ir0 = ir;
-        end
-      end else begin : off
-        assign rd_all[16*g+:16]  = 16'd0;
-        assign out_all[4*g+:4]   = 4'd0;
-        assign oe_all[4*g+:4]    = 4'd0;
-        assign od_all[4*g+:4]    = 4'd0;
-        assign fclr_all[8*g+:8]  = 8'd0;
-        assign fset_all[8*g+:8]  = 8'd0;
-        assign ftgl_all[8*g+:8]  = 8'd0;
-        assign dbg[144*g+:144]   = 144'd0;
-      end
+      wire sel = h_space & (h_addr[7:4] == g);
+      lyre_unit unit (
+          .clk(clk), .rst_n(rst_ni), .wr(h_wr & sel), .pop(h_pop & sel), .ra(h_addr[3:0]),
+          .wd(h_wdata), .rd(rd_all[16*g+:16]),
+          .hmem(hmem[g]), .ir(ir_all[16*g+:16]), .m_addr(ma_all[9*g+:9]), .m_we(mwe_all[g]),
+          .m_wd(mwd_all[16*g+:16]), .insrc(insrc),
+          .out(out_all[4*g+:4]), .oe(oe_all[4*g+:4]), .od(od_all[4*g+:4]),
+          .f_clr(fclr_all[8*g+:8]), .f_set(fset_all[8*g+:8]), .f_tgl(ftgl_all[8*g+:8]),
+          .dbg(dbg[176*g+:176]));
     end
   endgenerate
+
+  // The memories are instantiated one by one so that the macros have plain names
+  // (core.mem0.sram ...) for MACROS and PDN_MACRO_CONNECTIONS in src/config.json.
+  lyre_mem mem0 (.clk(clk), .addr(hmem[0] ? h_addr[8:0] : ma_all[8:0]),   .we(hm_wr[0] | mwe_all[0]),
+                 .din(hm_wr[0] ? h_wdata : mwd_all[15:0]),  .dout(ir_all[15:0]));
+  lyre_mem mem1 (.clk(clk), .addr(hmem[1] ? h_addr[8:0] : ma_all[17:9]),  .we(hm_wr[1] | mwe_all[1]),
+                 .din(hm_wr[1] ? h_wdata : mwd_all[31:16]), .dout(ir_all[31:16]));
+  lyre_mem mem2 (.clk(clk), .addr(hmem[2] ? h_addr[8:0] : ma_all[26:18]), .we(hm_wr[2] | mwe_all[2]),
+                 .din(hm_wr[2] ? h_wdata : mwd_all[47:32]), .dout(ir_all[47:32]));
+  lyre_mem mem3 (.clk(clk), .addr(hmem[3] ? h_addr[8:0] : ma_all[35:27]), .we(hm_wr[3] | mwe_all[3]),
+                 .din(hm_wr[3] ? h_wdata : mwd_all[63:48]), .dout(ir_all[63:48]));
+
+  // A word the host reads is on the memory's output one clock after the read; it is kept
+  // here because the memory goes straight back to fetching instructions.
+  reg        mcap;
+  reg [1:0]  mcap_e;
+  reg [15:0] mdata;
+  always @(posedge clk or negedge rst_ni)
+    if (!rst_ni) begin
+      mcap <= 1'b0; mcap_e <= 2'd0; mdata <= 16'd0;
+    end else begin
+      mcap <= h_mrd;
+      if (h_mrd) mcap_e <= h_addr[10:9];
+      if (mcap) mdata <= ir_all[16*mcap_e+:16];
+    end
 
   wire [7:0] fclr = fclr_all[7:0] | fclr_all[15:8] | fclr_all[23:16] | fclr_all[31:24];
   wire [7:0] fset = fset_all[7:0] | fset_all[15:8] | fset_all[23:16] | fset_all[31:24];
@@ -104,7 +111,7 @@ module lyre_top #(
 
   always @(posedge clk or negedge rst_ni)
     if (!rst_ni) flags <= 8'd0;
-    else if (h_reg & (h_addr == 8'h50)) flags <= h_wdata[7:0];
+    else if (h_reg & (h_addr[7:0] == 8'h50)) flags <= h_wdata[7:0];
     else flags <= ((flags & ~fclr) | fset) ^ ftgl;
 
   // ------------------------------------------------------------------ pin mux
@@ -139,7 +146,7 @@ module lyre_top #(
 
   // ---------------------------------------------------------------- read mux
   always @*
-    if (!h_space) h_rdata = ir0;
+    if (!h_space) h_rdata = mdata;
     else
       case (h_addr[7:4])
         4'd0: h_rdata = rd_all[15:0];

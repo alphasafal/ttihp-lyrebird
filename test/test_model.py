@@ -87,23 +87,27 @@ def test_uart_rx_sender_off_frequency():
                 assert got == data, (div, err, got, data)
 
 def test_uart_rx_overrun():
-    """Host not reading: the FIFO keeps the first four bytes, later ones are dropped, flag 7
-    says so, and the receiver is still in step with the line afterwards."""
+    """Host not reading: the FIFO keeps the bytes that fit, later ones are dropped, flag 7 and
+    the FIFO's own overrun bit say so, and the receiver is still in step with the line."""
     drv = UartDrv(("ui", 3), 16, phase=0.3)
     b = Bench(drv)
     b.load(assemble(FW("uart_rx"))[0])
     setup(b, 0, 0, 15, ins=(UI(3), 0, 0, 0))
     b.tick(64)
-    drv.send(*range(0x41, 0x4D))
-    b.tick(int(6.4 * 160))                               # the host wakes up in the seventh frame
-    assert b.rd(R_FLAGS) & 0x80
+    data = list(range(0x41, 0x49 + FIFO_DEPTH))
+    drv.send(*data)
+    b.tick(int((FIFO_DEPTH + 2.4) * 160))                # the host wakes up three frames after the FIFO filled
+    assert b.rd(R_FLAGS) & 0x80 and b.rd(R_FSTAT) == RX_OVF | FIFO_DEPTH << 8
+    b.wr(R_FSTAT, RX_OVF)
+    assert b.rd(R_FSTAT) == FIFO_DEPTH << 8
     got = []
     while not drv.idle or b.chip.u[0].rx:
         b.tick(4)
         if (v := b.pop(0)) is not None:
             got.append(v)
-    assert got[:4] == [0x41, 0x42, 0x43, 0x44], got
-    assert got[4:] == list(range(0x4D - len(got[4:]), 0x4D)) and len(got) >= 9, got   # only whole bytes, in order
+    assert got[:FIFO_DEPTH] == data[:FIFO_DEPTH], got
+    rest = got[FIFO_DEPTH:]
+    assert rest == data[len(data) - len(rest):] and len(rest) >= 5, got   # only whole bytes, in order
 
 def test_uart_loopback_through_pin_readback():
     b = Bench()
@@ -371,15 +375,15 @@ def test_i2c_target_nacks_when_full():
         setup(b, 0, 0, 0, ins=(UIO(7), UIO(6), 0, 0), od=1, oinit=1, pins={15: 0})
         b.push(0, 0x42 << 1)
         ctl.start(); ctl.write(0x42 << 1)
-        for x in (1, 2, 3, 4, 5):
+        for x in range(1, FIFO_DEPTH + 2):
             ctl.write(x)
         ctl.stop()
         b.until(lambda: ctl.idle, 400000)
-        assert ctl.acks == [True] * 5 + [False]
-        assert [b.pop(0) for _ in range(5)] == [1, 2, 3, 4, None]
+        assert ctl.acks == [True] * (FIFO_DEPTH + 1) + [False]
+        assert [b.pop(0) for _ in range(FIFO_DEPTH + 1)] == list(range(1, FIFO_DEPTH + 1)) + [None]
         ctl.start(); ctl.write(0x42 << 1); ctl.write(0x99); ctl.stop()
         b.until(lambda: ctl.idle, 400000); b.tick(20)
-        assert ctl.acks[6:] == [True, True] and b.pop(0) == 0x99
+        assert ctl.acks[FIFO_DEPTH + 2:] == [True, True] and b.pop(0) == 0x99
 
 FRAME = [0x55, 0x55, 0xD5]
 

@@ -7,21 +7,22 @@ On your computer:   python3 tools/lyre-as fw/uart_tx.s -o uart_tx.hex
 Copy this file and uart_tx.hex to the board, then in the REPL:
     import lyrebird
     ly = lyrebird.Lyrebird()                          # select, clock, reset, check the ID
-    ly.load(lyrebird.read_hex("uart_tx.hex"))
-    ly.engine(0, period=285, oinit=1, pins={4: 0})    # 115200 baud TX on uo_out[4]
+    ly.load(lyrebird.read_hex("uart_tx.hex"))         # into all four engines' memories
+    ly.engine(0, period=346, frac=57, oinit=1, pins={4: 0})   # 115200 baud TX on uo_out[4]
     ly.send(0, b"hello\\r\\n")
 """
 import time
 from machine import Pin, SPI
 
 CTRL, ENTRY, PERIOD, PRESC, INSEL, INSEL2, FIFO, FSTAT = range(8)
-PINMAP, FLAGS, ID = 0x40, 0x50, 0x51
+LINK, PINMAP, FLAGS, ID = 14, 0x40, 0x50, 0x51
+FIFO_DEPTH, RX_OVF, TX_OVF = 16, 1 << 15, 1 << 14
 
 def read_hex(path):
     return [int(l, 16) for l in open(path) if l.strip()]
 
 class Lyrebird:
-    def __init__(s, clock_hz=33_000_000, sck_hz=1_000_000, fpga=False):
+    def __init__(s, clock_hz=40_000_000, sck_hz=1_000_000, fpga=False):
         """fpga=True: a Pico wired to the Tang Nano 20K (27 MHz clock and reset come from the FPGA)."""
         if not fpga:
             from ttboard.demoboard import DemoBoard
@@ -34,7 +35,7 @@ class Lyrebird:
         # uo_out[3] MISO = GP36 on the demo board, GP16 on a Pico
         s.cs = Pin(17, Pin.OUT, value=1)
         s.spi = SPI(0, baudrate=sck_hz, polarity=0, phase=0, sck=Pin(18), mosi=Pin(19), miso=Pin(16 if fpga else 36))
-        assert s.rd(ID) == 0x4C59, "no Lyrebird on the host port (check clock, reset, project select)"
+        assert s.rd(ID) == 0x4C32, "no Lyrebird on the host port (check clock, reset, project select)"
         s.reset()
 
     def reset(s):
@@ -51,23 +52,38 @@ class Lyrebird:
         s.cs(0); s.spi.write_readinto(out, buf); s.cs(1)
         return [buf[i] << 8 | buf[i + 1] for i in range(2, len(buf), 2)]
 
-    def wr(s, addr, *words, prog=False):
-        s._frame(0x80 | (not prog), addr, words)
+    def wr(s, addr, *words):
+        """Write registers (a FIFO address takes one byte per word)."""
+        s._frame(0x81, addr, words)
 
-    def rd(s, addr, n=1, prog=False):
-        r = s._frame(int(not prog), addr, n=n)
+    def rd(s, addr, n=1):
+        r = s._frame(0x01, addr, n=n)
         return r if n > 1 else r[0]
 
-    def load(s, image, base=0, verify=True):
-        """Write a program and read it back. Read-back borrows engine 0's fetch port, so engine 0
-        must be stopped (stop(0)); pass verify=False to load while it runs."""
-        s.wr(base, *image, prog=True)
-        if verify:
-            assert not s.rd(CTRL) & 1, "engine 0 is running: stop(0) first, or load(..., verify=False)"
-            assert [s.rd(base + i, prog=True) for i in range(len(image))] == list(image), "read-back differs"
+    def mem_wr(s, eng, word, *data):
+        """Write words into engine eng's memory from address `word` on; eng=None writes the
+        same words into all four engines. An engine that is running loses one clock per word."""
+        a = (eng or 0) << 9 | word
+        s._frame(0x80 | (eng is None) << 4 | (a >> 8) << 1, a & 255, data)
 
-    def engine(s, e, entry=0, period=0, presc=0, ins=(0, 0, 0, 0), od=0, oinit=0, pins={}, inv=()):
-        """Configure engine e and start it. pins: {output pin (0-7 uo_out, 8-15 uio): slot};
+    def mem_rd(s, eng, word, n=1):
+        """Read n words of engine eng's memory (a running engine loses two clocks per word)."""
+        a = eng << 9 | word
+        return s._frame((a >> 8) << 1, a & 255, n=n)
+
+    def load(s, image, base=0, eng=None, verify=True):
+        """Write a program (or data) and read it back. eng=None loads all four engines with the
+        same image, which suits one program run by several engines; eng=2 loads only engine 2."""
+        for i in range(0, len(image), 64):
+            s.mem_wr(eng, base + i, *image[i:i + 64])
+        if verify:
+            for e in range(4) if eng is None else (eng,):
+                got = [w for i in range(0, len(image), 64) for w in s.mem_rd(e, base + i, len(image[i:i + 64]))]
+                assert got == list(image), "engine %d: read-back differs" % e
+
+    def engine(s, e, entry=0, period=0, presc=0, frac=0, ins=(0, 0, 0, 0), od=0, oinit=0, pins={}, inv=()):
+        """Configure engine e and start it. A bit time is period + 1 + frac/256 clocks.
+        pins: {output pin (0-7 uo_out, 8-15 uio): slot};
         inv: pins that drive the complement of their slot. Pins the engine drove before and
         does not drive now are disconnected, and each new pin gets its idle level (the slot's
         OINIT bit) before it is connected, so an idle-high line sees no false edge."""
@@ -78,7 +94,7 @@ class Lyrebird:
                 s.wr(PINMAP + pin, m & 0x20)
         for pin, slot in pins.items():
             s.wr(PINMAP + pin, (oinit >> slot & 1) << 5)
-        for r, v in ((ENTRY, entry), (PERIOD, period), (PRESC, presc),
+        for r, v in ((ENTRY, entry), (PERIOD, period), (PRESC, frac << 8 | presc),
                      (INSEL, ins[0] | ins[1] << 5 | ins[2] << 10), (INSEL2, ins[3] | od << 8 | oinit << 12), (CTRL, 2)):
             s.wr(b | r, v)
         for pin, slot in pins.items():
@@ -99,13 +115,14 @@ class Lyrebird:
 
     def stream(s, e, data):
         """Push bytes in ONE host frame, 16 SCK cycles per byte, with no flow control: a byte
-        that finds the 4-byte FIFO full is dropped, so the engine must take bytes at least as
-        fast as the host clocks them in. Use it when gaps between bytes matter (LED strips)."""
+        that finds the 16-byte FIFO full is dropped (overflow() then says so), so the engine must
+        take bytes at least as fast as the host clocks them in once 16 are waiting. Use it when
+        gaps between bytes matter (LED strips)."""
         s.wr(e << 4 | FIFO, *data)
 
     def send(s, e, data):
         for x in data:
-            while s.rd(e << 4 | FSTAT) & 7 == 4:          # FIFO to the engine is full
+            while s.rd(e << 4 | FSTAT) & 31 == FIFO_DEPTH:    # FIFO to the engine is full
                 pass
             s.wr(e << 4 | FIFO, x)
 
@@ -117,6 +134,14 @@ class Lyrebird:
                 out.append(v & 255)
         return bytes(out)
 
+    def overflow(s, e, clear=True):
+        """(a byte from the host was dropped, a byte from the engine was dropped) since the last call."""
+        f = s.rd(e << 4 | FSTAT)
+        if clear and f & (RX_OVF | TX_OVF):
+            s.wr(e << 4 | FSTAT, f & (RX_OVF | TX_OVF))
+        return bool(f & TX_OVF), bool(f & RX_OVF)
+
     def status(s, e):
         c = s.rd(e << 4 | CTRL)
-        return {"run": c & 1, "late": c >> 4 & 1, "pc": c >> 8, "regs": [s.rd(e << 4 | 8 + k) for k in range(4)]}
+        return {"run": c & 1, "late": c >> 4 & 1, "carry": c >> 5 & 1, "pc": c >> 7, "link": s.rd(e << 4 | LINK),
+                "regs": [s.rd(e << 4 | 8 + k) for k in range(4)]}

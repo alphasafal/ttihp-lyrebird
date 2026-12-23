@@ -62,14 +62,14 @@ import lyrebird
 ly = lyrebird.Lyrebird(fpga=True)          # checks the ID over the host port
 
 # 1. UART to the PC over the same USB cable: open the board's serial port at 115200 baud
-ly.load(lyrebird.read_hex("uart_tx.hex"))
+ly.load(lyrebird.read_hex("uart_tx.hex"))        # into all four engines; eng=0 would load only engine 0
 ly.engine(0, period=233, oinit=1, pins={4: 0})   # 27 MHz / 234 = 115,385 baud on uo[4]
 ly.send(0, b"hello from Lyrebird\r\n")
 ```
 
 ```python
 # 2. The on-board RGB LED
-ly.stop(0)                                 # program read-back borrows engine 0's port
+ly.stop(0)                                 # stop the old program before replacing it
 ly.load(lyrebird.read_hex("ws2812.hex"))
 ly.engine(0, period=10, pins={7: 0})       # 0.41 us ticks on uo[7]; engine 0's old pin (uo[4]) is released
 ly.stream(0, bytes([0x10, 0x00, 0x00]))    # G, R, B: dim green, in one host frame
@@ -78,7 +78,7 @@ ly.stream(0, bytes([0x10, 0x00, 0x00]))    # G, R, B: dim green, in one host fra
 `send()` polls and writes one byte per host frame: 64 us per byte at the default 1 MHz host
 clock, longer than the LED's 50 us latch time, so the LED would see three separate bytes.
 `stream()` sends the bytes in one frame (16 us per byte). It has no flow control: for a long
-strip the engine must drain the 4-byte FIFO as fast as the host fills it.
+strip the engine must drain the 16-byte FIFO as fast as the host fills it.
 
 ```python
 # 3. An I2C device (EEPROM, sensor module with pull-ups) on pins 80 (SCL) and 85 (SDA)

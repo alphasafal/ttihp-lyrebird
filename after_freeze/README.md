@@ -1,6 +1,12 @@
-# Protocols written after the hardware freeze
+# Protocols written after the hardware freeze (first version)
 
-The hardware was frozen at commit `0b7dd66` (the revision layout runs 7 and 8 signed off). Everything here was written afterwards, as firmware only, by a reviewer who
+These programs were written for the first version of the hardware (128 words shared by the
+four engines, 4-byte FIFOs, a 33 MHz clock; the `v1` branch). They are kept as they were:
+the present engine runs them unchanged, and CI still does. What "did not fit" at the end of
+this page is what the second version was built to remove; `fw/usb_*.s` and `fw/eth_tx.s` are
+the result.
+
+The first version was frozen at commit `0b7dd66` (the revision layout runs 7 and 8 signed off). Everything here was written afterwards, as firmware only, by a reviewer who
 was given the documents and the tools but no help from the authors (who the reviewers are:
 `docs/verification.md`, "AI usage"). It is evidence for one
 question: how far does the chip stretch to protocols it was not designed around?

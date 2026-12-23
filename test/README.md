@@ -7,7 +7,7 @@ Three entry points. See `docs/verification.md` for what each layer is for.
 python3 test/test_model.py       # firmware on the golden model against device models (Python only)
 python3 test/test_quickstart.py  # the code blocks of fpga/README.md, host driver against the model
 (cd test && make -B)             # the same firmware on the RTL, golden model in lock-step (needs iverilog, cocotb)
-python3 test/mutate.py           # mutation testing: plant bugs in the RTL, the suite must fail (about 30 minutes)
+python3 test/mutate.py           # mutation testing: plant bugs in the RTL, the suite must fail (about 2 hours)
 ```
 
 Useful variations:
@@ -22,11 +22,11 @@ LYRE_SEED=7 LYRE_ROUNDS=20 COCOTB_TEST_FILTER=test_random make -B   # another se
 
 | Test | Checks |
 |---|---|
-| `test_host_port` | ID, register and program-memory read-back, read-back while engine 0 runs |
-| `test_host_port_corner_cases` | a single step falling due during a program read-back; FIFO reads abandoned part-way |
+| `test_host_port` | ID, register and memory read-back for all four engines, also while they run |
+| `test_host_port_corner_cases` | a single step falling due during a memory read-back; FIFO reads abandoned part-way |
 | `test_uart` | TX and RX at 115200 baud and at clk/16, exact bit timing, framing error, back-to-back frames, a sender 2% off frequency, overrun |
 | `test_spi` | SPI controller, modes 0-3, against an SPI peripheral model |
-| `test_i2c` | write, repeated start, read, NAK, clock stretching, absent device; every interval on the wires within the Fast-mode minimums |
+| `test_i2c` | write, repeated start, read, NAK, clock stretching, absent device; every interval on the wires within the Fast-mode minimums at 40 MHz |
 | `test_all_protocols_at_once` | UART TX + UART RX + SPI + I2C on four engines concurrently |
 | `test_four_more_protocols` | WS2812 + 1-Wire + SPI target + PS/2 on four engines concurrently; SPI target MISO stable while SCK is high |
 | `test_i2c_target` | the chip as an I2C peripheral for an independent controller model; NAK when its FIFO is full, and recovery; STOP and repeated START while it transmits |
@@ -34,6 +34,13 @@ LYRE_SEED=7 LYRE_ROUNDS=20 COCOTB_TEST_FILTER=test_random make -B   # another se
 | `test_deadline_monitor_and_debug` | LATE flag against the assembler's bound; single step; halt |
 | `test_pin_turnaround` | one bidirectional pin driven, released and driven again |
 | `test_host_races` | host and engines touching FIFOs, flags and PERIOD on the same clock |
+| `test_memory_calls_and_pages` | loads and stores, tables, call and return, a computed jump, both pages, broadcast loads, host reads while the engine runs, and what a host access costs the engine, measured |
+| `test_fractional_period` | the average period and every single period with a fraction |
+| `test_fifo_depth_and_overflow` | 16 bytes each way, the two overflow bits and how they are cleared |
+| `test_engine_to_engine_bytes` | `take` round the ring of engines; a slow stage; the host and the next engine reading the same byte on the same clock |
+| `test_ethernet_transmit` | `fw/eth_tx.s`: frames and link pulses checked by a 10BASE-T receiver model |
+| `test_usb_device` | `fw/usb_*.s`: a low-speed USB host model enumerates the chip and polls key reports |
+| `test_swd` | `fw/swd.s`: the chip as a debugger on a Serial Wire Debug target model |
 | `test_two_line_receiver` | a two-line pulse receiver (`fw/two_line_rx.s`), written after the hardware freeze |
 | `test_corner_values_and_collisions` | compare operands, host and engine on the same clock (LATE, halt, a full FIFO), a step requested in reset: each once hid a planted bug |
 | `test_reset_without_clock` | reset reaches the pins with the clock stopped |
@@ -51,7 +58,8 @@ output pins (except the host port's MISO) are compared after every clock.
 
 The `gl_test` GitHub action copies the hardened netlist to `gate_level_netlist.v` and runs
 `make -B GATES=yes`. Internals are not visible there, so lock-step is skipped automatically
-and the device models check behaviour at the pins.
+and the device models check behaviour at the pins. The memories are IHP's simulation model of
+the SRAM macro (`sram_model/`) in both cases; its contents are unknown until written.
 
 ## Waveforms
 

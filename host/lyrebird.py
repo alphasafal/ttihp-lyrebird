@@ -23,7 +23,9 @@ def read_hex(path):
 
 class Lyrebird:
     def __init__(s, clock_hz=40_000_000, sck_hz=1_000_000, fpga=False):
-        """fpga=True: a Pico wired to the Tang Nano 20K (27 MHz clock and reset come from the FPGA)."""
+        """fpga=True: a Pico wired to the Tang Nano 20K (clock and reset come from the FPGA; give
+        its clock_hz, 27 MHz or 40.5 MHz with the PLL, if you use anything that depends on it)."""
+        s.clock_hz = clock_hz
         if not fpga:
             from ttboard.demoboard import DemoBoard
             s.tt = DemoBoard.get()
@@ -140,6 +142,34 @@ class Lyrebird:
         if clear and f & (RX_OVF | TX_OVF):
             s.wr(e << 4 | FSTAT, f & (RX_OVF | TX_OVF))
         return bool(f & TX_OVF), bool(f & RX_OVF)
+
+    def usb_keyboard(s, rx, dev, tx, crc):
+        """Become a low-speed USB keyboard: the four programs fw/usb_rx.s, usb_dev.s, usb_tx.s and
+        usb_crc.s (their word lists, in that order) on engines 0, 1, 2 and 3. D- is uio[0], D+ is
+        uio[1], and the 1.5 kOhm pull-up of D- goes to uo_out[5]: that pin is low while the
+        programs are loaded (to the PC: nothing plugged in) and goes high when they run. The
+        clock must make a bit (1/1.5 Mbit/s) close to 27 clocks: 40 MHz or 40.5 MHz."""
+        bit = s.clock_hz / 1_500_000
+        per = lambda x: (int(x) - 1, round((x - int(x)) * 256) & 255)
+        s.reset()
+        for e, image in enumerate((rx, dev, tx, crc)):
+            s.load(image, eng=e)
+        s.engine(3, ins=(24, 25, 26, 0))                          # flags 0, 1, 2
+        p, f = per(bit)
+        s.engine(2, period=p, frac=f, ins=(8, 0, 0, 0), pins={8: 0, 9: 1})
+        s.engine(1, ins=(27, 28, 31, 0))                          # flags 3, 4, 7
+        p, f = per(bit - 2)                                       # the receiver spends two clocks a bit outside its timer
+        s.engine(0, period=p, frac=f, ins=(8, 9, 29, 0))          # D-, D+, flag 5
+        s.unmap(5, 1)                                             # pull D- up: the PC sees a low-speed device
+
+    def usb_configured(s):
+        """Whether the PC has enumerated and configured the keyboard (flag 6)."""
+        return bool(s.rd(FLAGS) >> 6 & 1)
+
+    def usb_key(s, code, modifiers=0):
+        """Press and release one key (a USB HID usage code: 4 is 'a', 0x28 is Enter). Each of the
+        two reports leaves when the PC next polls the keyboard, every 10 ms."""
+        s.send(1, bytes([modifiers, 0, code, 0, 0, 0, 0, 0]) + bytes(8))
 
     def status(s, e):
         c = s.rd(e << 4 | CTRL)

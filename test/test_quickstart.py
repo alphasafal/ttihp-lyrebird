@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from lyre.isa import *
 from lyre.asm import assemble
-from lyre.models import Bench, UartMon, Ws2812Mon, I2cTarget, I2cTiming
+from lyre.models import Bench, BusPads, UartMon, Ws2812Mon, I2cTarget, I2cTiming
+from lyre.usb import UsbPort, UsbHost
 
 CLK = 27_000_000
 
@@ -26,8 +27,8 @@ class Edges:
 
 
 class Host:
-    def __init__(s, bench, sck_hz=1_000_000, overhead_us=150):
-        s.b, s.bit, s.ovh = bench, round(CLK / sck_hz), round(overhead_us * CLK / 1e6)
+    def __init__(s, bench, sck_hz=1_000_000, overhead_us=150, clk=CLK):
+        s.b, s.clk, s.bit, s.ovh = bench, clk, round(clk / sck_hz), round(overhead_us * clk / 1e6)
 
     def tick(s, n=1, **kw):
         for _ in range(n):
@@ -83,9 +84,9 @@ def driver(host):
     spec = importlib.util.spec_from_file_location("lyrebird", ROOT / "host" / "lyrebird.py")
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
     class T:
-        ticks_ms = staticmethod(lambda: host.b.chip.cycle * 1000 // CLK)
+        ticks_ms = staticmethod(lambda: host.b.chip.cycle * 1000 // host.clk)
         ticks_diff = staticmethod(lambda a, b: a - b)
-        sleep_ms = staticmethod(lambda ms: host.tick(ms * CLK // 1000))
+        sleep_ms = staticmethod(lambda ms: host.tick(ms * host.clk // 1000))
     mod.time = T
     sys.modules["lyrebird"] = mod                              # the demo code says "import lyrebird"
     return mod
@@ -93,9 +94,9 @@ def driver(host):
 
 def main():
     blocks = re.findall(r"```python\n(.*?)```", (ROOT / "fpga" / "README.md").read_text(), re.S)
-    assert len(blocks) == 3, "fpga/README.md should have three demo blocks"
+    assert len(blocks) == 4, "fpga/README.md should have four demo blocks"
     os.chdir(tempfile.mkdtemp())
-    for n in ("uart_tx", "ws2812", "i2c_ctrl"):
+    for n in ("uart_tx", "ws2812", "i2c_ctrl", "usb_rx", "usb_dev", "usb_tx", "usb_crc"):
         Path(f"{n}.hex").write_text("".join(f"{w:04x}\n" for w in assemble((ROOT / "fw" / f"{n}.s").read_text())[0]))
     uart, led = UartMon(("uo", 4), 234), Ws2812Mon(("uo", 7), thr=16, latch=round(50e-6 * CLK))
     e4, e7 = Edges(("uo", 4)), Edges(("uo", 7))
@@ -133,6 +134,27 @@ def main():
     host.tick(234 * 10 * 8)
     assert bytes(uart.bytes[-21:]) == b"hello from Lyrebird\r\n"
     print("demo 1 again after a host restart: ok")
+
+    # 4. The USB keyboard, on the 40.5 MHz bitstream: the driver sets the chip up and queues a
+    #    key; the host model of the test suite then does what a PC does.
+    clk = 40_500_000
+    port = UsbPort(("uio", 0), ("uio", 1), tbit=clk / 1.5e6, dev_tbit=clk / 1.5e6)
+    b = Bench(port, pads=BusPads(pull=0xFD))                    # 1.5 kOhm on D-
+    host = Host(b, clk=clk)
+    host.tick(200)
+    ns = {"lyrebird": driver(host)}
+    assert not b.pads.get(("uo", 5))                            # the pull-up is off: not plugged in yet
+    exec(blocks[3], ns)
+    assert b.pads.get(("uo", 5))                                # ... and on once the programs run
+    ly, pc = ns["ly"], UsbHost(port, b.tick)
+    assert not ly.usb_configured()
+    d = pc.enumerate()
+    assert d["product"][2:].decode("utf-16-le") == "Lyrebird" and ly.usb_configured()
+    keys = [pc.in_(5, 1) for _ in range(3)]
+    assert [(k.name, k.payload[2]) for k in keys[:2]] == [("DATA0", 0x0F), ("DATA1", 0)] and keys[2].name == "NAK", keys
+    assert not port.errors and not b.pads.clash and max(pk.grid for pk in port.packets) <= 1.0
+    assert not any(ly.status(e)["late"] for e in range(4)) and ly.overflow(1) == (False, False)
+    print("demo 4: enumerated as a USB keyboard at 40.5 MHz; a key press and its release reached the host")
 
 
 if __name__ == "__main__":

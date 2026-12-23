@@ -1,7 +1,8 @@
 # Lyrebird on a Tang Nano 20K
 
 The chip's RTL, unchanged, on a Sipeed Tang Nano 20K FPGA board (Gowin GW2AR-18) at the board's
-27 MHz clock. It lets the firmware talk to real devices before the silicon exists.
+27 MHz clock, or at 40.5 MHz from the FPGA's PLL. It lets the firmware talk to real devices
+before the silicon exists. (The memories are block RAM here, not the SRAM macros of the chip.)
 
 **Not yet tried on the board.** The bitstream is built by CI with the open-source Gowin flow;
 pin numbers come from Sipeed's example constraints and the board schematic. Check them against
@@ -90,3 +91,41 @@ ly.engine(0, period=67, ins=(15, 14, 0, 0), od=3, oinit=3, pins={15: 0, 14: 1}) 
 
 The I2C settings for 27 MHz were checked on the golden model with the same wire-timing monitor
 as the tests: PERIOD 67 and 17 meet every specification minimum, PERIOD 16 does not.
+
+## A USB keyboard
+
+Low-speed USB counts 26.67 clocks per bit at the chip's 40 MHz. The board's 27 MHz does not
+suit the firmware (18 clocks per bit are too few for it), so there is a second bitstream,
+`lyrebird_pll.fs` (`sh fpga/build.sh pll`, or the same CI artifact), in which the FPGA's PLL
+makes 40.5 MHz: exactly 27 clocks per bit. Demos 1 to 3 run on it too, with every PERIOD
+scaled by 1.5.
+
+Wiring, on a USB cable or breakout whose other end goes to a PC:
+
+| USB | Tang Nano 20K pin | Lyrebird | |
+|---|---|---|---|
+| D- (white) | 41 | `uio[0]` | |
+| D+ (green) | 42 | `uio[1]` | |
+| | 18 | `uo[5]` | 1.5 kOhm from this pin to D-: a pull-up on D- is what says "low-speed device", and the driver switches it on only when the programs are running (LED3 goes dark then) |
+| GND (black) | GND | | |
+| VBUS (red) | not connected | | the board is powered from its own USB-C port |
+
+The FPGA's pins are 3.3 V, which is what USB signalling uses. A series resistor of about 27 Ohm
+in each data line is usual and protects the pins.
+
+Assemble the four programs (`for n in usb_rx usb_dev usb_tx usb_crc; do python3 tools/lyre-as
+fw/$n.s -o $n.hex; done`), copy them to the Pico, and:
+
+```python
+# 4. A USB keyboard on the PC
+ly = lyrebird.Lyrebird(fpga=True, clock_hz=40_500_000)
+ly.usb_keyboard(*[lyrebird.read_hex(n + ".hex") for n in ("usb_rx", "usb_dev", "usb_tx", "usb_crc")])
+ly.usb_key(0x0F)                           # the letter l, once the PC has found the keyboard
+```
+
+The PC should list a keyboard called "Lyrebird" (`lsusb` shows 1209:0001), and `usb_key` types.
+`ly.usb_configured()` tells whether the PC has got as far as configuring it; `ly.status(e)`
+shows where each of the four engines is if it has not.
+
+This has been run only against the host model of the test suite (`test/test_quickstart.py`
+runs the block above against it, at 40.5 MHz). A real PC has not seen it yet.

@@ -3,7 +3,7 @@
 // Pin 51 (audio amplifier enable) is not used. Pins 25-31, 41, 42, 48, 49 are shared with the
 // RGB-LCD connector and 52, 53 with the HDMI DDC lines: leave those connectors empty.
 // Do not insert a micro-SD card: uio[6]/uio[7] share its data lines (80, 85).
-IO_LOC "clk" 4;
+IO_LOC "clk27" 4;
 // host port (connect a Raspberry Pi Pico running host/lyrebird.py)
 IO_LOC "ui[0]" 25;   // HOST_CSN
 IO_LOC "ui[1]" 26;   // HOST_SCK
@@ -32,7 +32,7 @@ IO_LOC "uio[4]" 52;
 IO_LOC "uio[5]" 53;
 IO_LOC "uio[6]" 80;  // I2C SCL by convention
 IO_LOC "uio[7]" 85;  // I2C SDA by convention
-IO_PORT "clk" IO_TYPE=LVCMOS33;
+IO_PORT "clk27" IO_TYPE=LVCMOS33;
 IO_PORT "ui[0]" IO_TYPE=LVCMOS33; IO_PORT "ui[1]" IO_TYPE=LVCMOS33; IO_PORT "ui[2]" IO_TYPE=LVCMOS33;
 IO_PORT "ui[3]" IO_TYPE=LVCMOS33; IO_PORT "ui[4]" IO_TYPE=LVCMOS33; IO_PORT "ui[5]" IO_TYPE=LVCMOS33;
 IO_PORT "ui[6]" IO_TYPE=LVCMOS33; IO_PORT "ui[7]" IO_TYPE=LVCMOS33;

@@ -18,8 +18,15 @@ jobs:
         run: |
           set -o pipefail
           sh fpga/build.sh | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build with the PLL (40.5 MHz, for the USB demo)
+        shell: bash
+        run: |
+          set -o pipefail
+          sh fpga/build.sh pll | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: lyrebird-tangnano20k
           if-no-files-found: error
-          path: fpga/build/lyrebird.fs
+          path: |
+            fpga/build/lyrebird.fs
+            fpga/build/lyrebird_pll.fs

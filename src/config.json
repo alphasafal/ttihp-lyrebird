@@ -14,7 +14,7 @@
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
   "//": "Lyrebird: the cells fill about a third of the area the macros leave; 42 spreads them out.",
-  "PL_TARGET_DENSITY_PCT": 42,
+  "PL_TARGET_DENSITY_PCT": 34,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
@@ -34,6 +34,7 @@
   "//": "shuttle with several SRAM macros route with the same ones.",
   "GRT_ADJUSTMENT": 0.1,
   "GRT_LAYER_ADJUSTMENTS": [0, 0.35, 0.1, 0.1, 0],
+  "GRT_MACRO_EXTENSION": 2,
 
   "//": "Detailed routing that has not converged after 20 iterations is not going to (a healthy run",
   "//": "needs fewer than 15); without a limit a bad floorplan runs into the 6 hour limit of the job.",

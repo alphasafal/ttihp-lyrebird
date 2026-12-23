@@ -6,8 +6,9 @@ import os, random, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 from lyre.isa import *
 from lyre.asm import assemble, link, min_period
-from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon
+from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon, BusPads
 from lyre import eth
+from lyre.usb import UsbPort, UsbHost, Stall, data as usb_data
 
 from pathlib import Path
 FW = lambda n: (Path(__file__).resolve().parent.parent / "fw" / (n + ".s")).read_text()
@@ -496,6 +497,123 @@ def test_ethernet_10base_t_transmit():
     b.push(0, 1)
     b.until(lambda: len(mon.frames) == 7, 200000)
     assert mon.frames[6]["data"] == frames[3] and not mon.frames[6]["problems"]
+
+def usb_bench(tbit=80 / 3, jitter=0.0, seed=1):
+    """fw/usb_*.s on the four engines, D- on uio[0] and D+ on uio[1], and a host on the bus."""
+    port = UsbPort(("uio", 0), ("uio", 1), tbit=tbit, jitter=jitter, seed=seed)
+    b = Bench(port, pads=BusPads(pull=0xFD))                    # D- pulled up, D+ pulled down
+    for e, name in enumerate(("usb_rx", "usb_dev", "usb_tx", "usb_crc")):
+        b.load(assemble(FW(name))[0], eng=e)
+    setup(b, 3, 0, 0, ins=(FLAG(0), FLAG(1), FLAG(2), 0))
+    setup(b, 2, 0, 25, ins=(UIO(0), 0, 0, 0), presc=171 << 8, pins={8: 0, 9: 1})
+    setup(b, 1, 0, 0, ins=(FLAG(3), FLAG(4), FLAG(7), 0))
+    setup(b, 0, 0, 23, ins=(UIO(0), UIO(1), FLAG(5), 0), presc=171 << 8)
+    b.tick(200)
+    return b, port, UsbHost(port, b.tick)
+
+def usb_check_descriptors(d):
+    dev, cfg = d["device"], d["config"]
+    assert len(dev) == 18 and dev[:2] == b"\x12\x01" and dev[7] == 8 and dev[8:12] == bytes.fromhex("09120100") and dev[17] == 1
+    assert d["device8"] == dev                                 # asked for 64, got all 18
+    assert len(cfg) == 34 == cfg[2] and d["config9"] == cfg[:9] and d["config255"] == cfg
+    assert cfg[9:18] == bytes([9, 4, 0, 0, 1, 3, 0, 0, 0])     # one interface, HID, one endpoint
+    assert cfg[27:34] == bytes([7, 5, 0x81, 3, 8, 0, 10])      # endpoint 1 IN, interrupt, 8 bytes
+    assert d["langs"] == bytes([4, 3, 9, 4])
+    text = lambda x: x[2:].decode("utf-16-le")
+    assert (text(d["manufacturer"]), text(d["product"])) == ("S Gupta", "Lyrebird")
+
+def usb_clean(b, port, host):
+    """Nothing went wrong on the way: every answer came 2 to 7.5 bit times after the host's
+    packet (checked per answer by the host), no edge more than a clock off the bit grid."""
+    assert not port.errors and not b.pads.clash
+    assert max(host.turnaround) < 3 and max(p.grid for p in port.packets) <= 1.0
+    assert not any(u.late for u in b.chip.u) and all(b.chip.peek(e << 4 | R_FSTAT) == 0 for e in range(4))
+
+def test_usb_low_speed_device_enumerates():
+    """A low-speed USB host resets the bus, reads the descriptors, gives the device an address
+    and configures it, in the order and with the lengths real hosts use, with keep-alives in
+    between. The device is four programs on the four engines; the host model knows USB only."""
+    b, port, host = usb_bench()
+    d = host.enumerate()
+    usb_check_descriptors(d)
+    assert b.chip.flags >> 6 & 1                               # configured
+    assert len(host.turnaround) == 45 and host.naks == 0      # every transaction answered, never "not ready"
+    usb_clean(b, port, host)
+    # the manufacturer string is 16 bytes: two full packets, so an empty one has to end it
+    assert [l for l in host.log if "IN 5.0" in l][-7:-4] == [
+        "IN 5.0: DATA1 1003530020004700 after 2.36 bit times", "IN 5.0: DATA0 7500700074006100 after 2.32 bit times",
+        "IN 5.0: DATA1  after 2.32 bit times"], host.log[-12:]
+
+def test_usb_device_reports_errors_and_reset():
+    b, port, host = usb_bench()
+    d = host.enumerate()
+    rep = host.hid_setup(d["config"])                          # SET_IDLE, then the report descriptor
+    assert len(rep) == 45 and rep[:4] == bytes([5, 1, 9, 6]) and rep[-1] == 0xC0      # a keyboard
+    # endpoint 1 says NAK until the host computer's side has pushed a whole 8-byte report
+    assert host.in_(5, 1).name == "NAK"
+    keys = [bytes([0, 0, 0x0F, 0, 0, 0, 0, 0]), bytes(8), bytes([2, 0, 0x1C, 0, 0, 0, 0, 0]), bytes(8)]
+    got = []
+    for k in keys:
+        b.push(1, *k[:5])
+        assert host.in_(5, 1).name == "NAK"                    # five bytes are not a report
+        b.push(1, *k[5:])
+        b.tick(60)
+        pk = host.in_(5, 1)
+        got.append((pk.name, pk.payload))
+        assert host.in_(5, 1).name == "NAK"
+    assert got == list(zip(("DATA0", "DATA1", "DATA0", "DATA1"), keys))
+    # the host misses a report (it sends no ACK): the same report comes again, with the same PID
+    b.push(1, *range(1, 9))
+    b.tick(60)
+    first, again = host.in_(5, 1, ack=False), host.in_(5, 1)
+    assert (first.name, first.payload) == (again.name, again.payload) == ("DATA0", bytes(range(1, 9)))
+    assert host.in_(5, 1).name == "NAK"
+    # tokens for other addresses or endpoints: not a sound
+    assert host.in_(6, 0) is None and host.in_(5, 2) is None and host.setup(7, bytes(8)) is None
+    # a SETUP whose data has a wrong CRC16 gets no answer; sent again, it does
+    assert host.setup(5, bytes([0x80, 6, 0, 1, 0, 0, 18, 0]), corrupt=True) is None
+    assert host.get_descriptor(1, length=18) == d["device"]
+    # requests the device does not know: STALL; the next request works
+    for bm, req, value in ((0x80, 6, 0x0600), (0x80, 8, 0), (0x80, 6, 0x0303)):
+        try:
+            host.control_in(5, bm, req, value, 0, 10)
+            raise AssertionError("no STALL")
+        except Stall:
+            pass
+    assert host.control_in(5, 0x80, 0, 0, 0, 2) == b"\0\0"     # GET_STATUS
+    assert host.get_descriptor(2, length=9) == d["config"][:9]
+    assert host.get_descriptor(0x21, length=9, bm=0x81) == d["config"][18:27]
+    host.control_out(5, 0x21, 0x09, 0x0200, 0, b"\x01")        # SET_REPORT: a data stage towards the device
+    host.control_out(5, 0x21, 0x0B, 0, 0)                      # SET_PROTOCOL
+    # a bus reset in the middle of it all: back to address 0, not configured
+    port.reset(600)
+    b.tick(2600)
+    assert host.in_(5, 0) is None and not b.chip.flags >> 6 & 1
+    host.addr = 0
+    assert host.get_descriptor(1, length=8) == d["device"][:8]
+    usb_clean(b, port, host)
+
+def test_usb_device_with_a_host_off_frequency_and_jittery():
+    """A low-speed device must accept a host 1.5 % fast or slow and edges 75 ns (3 clocks) from
+    where the last edge says they should be. Here: 1.5 % with every edge up to 2 clocks either
+    way (so up to 4 clocks, 100 ns, between two edges), and 3 clocks either way at nominal."""
+    for tbit, jitter in ((80 / 3 * 1.015, 2.0), (80 / 3 * 0.985, 2.0), (80 / 3, 3.0)):
+        b, port, host = usb_bench(tbit, jitter, seed=7)
+        usb_check_descriptors(host.enumerate())
+        usb_clean(b, port, host)
+    # the receiver alone: packets of awkward bytes (long runs of ones need stuffing) under jitter
+    b, port, host = usb_bench(jitter=4.0, seed=11)
+    b.wr(0x10 | R_CTRL, 0)                                     # the device logic stopped: bytes stay in the receiver's FIFO
+    rnd = random.Random(5)
+    for i in range(60):
+        pkt = usb_data("DATA1" if i & 1 else "DATA0", bytes(rnd.choice((0, 0xFF, 0x7E, rnd.randrange(256))) for _ in range(rnd.randrange(9))))
+        port.send(pkt)
+        b.until(lambda: not port.busy())
+        b.tick(60)
+        got = []
+        while (v := b.pop(0)) is not None:
+            got.append(v)
+        assert bytes(got) == pkt and b.chip.flags >> 4 & 1, (i, pkt.hex(), bytes(got).hex())
 
 def test_deadline_analysis_matches_hardware_monitor():
     """The assembler's static bound and the chip's LATE flag must agree: at PERIOD = bound the

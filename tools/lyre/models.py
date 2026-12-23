@@ -40,6 +40,45 @@ class Pads:
         return s._o >> pin[1] & 1 if pin[0] == "uio" else s.get(pin)
 
 
+class BusPads(Pads):
+    """Pads whose uio lines behave like a real bus: while the chip drives a line it wins;
+    otherwise an outside driver, if one is switched on; otherwise the line's pull resistor
+    (`pull`, one bit per uio line). `clash` lists (clock, pin) where the chip and an outside
+    driver were both on with different levels. Plain Pads are wired-AND, which suits
+    open-drain buses; this suits push-pull ones such as USB."""
+    def __init__(s, pull=0xFF):
+        s.pull, s.drv_en, s.drv_v, s.clash = pull, 0, 0, []
+        super().__init__()
+
+    def resolved(s):
+        return ((s._o & s._oe) | (s.drv_v & s.drv_en & ~s._oe) | (s.pull & ~s._oe & ~s.drv_en)) & 0xFF
+
+    def uio_in(s):
+        return s.resolved()
+
+    @property
+    def ext(s):                 # what the test bench has to apply so that the RTL sees the same
+        return (s.resolved() | s._oe) & 0xFF     # levels: uio_in = (uio_out | ~uio_oe) & ext
+
+    @ext.setter
+    def ext(s, v):
+        pass
+
+    def update(s, uo, uio_out, uio_oe):
+        both = uio_oe & s.drv_en & (uio_out ^ s.drv_v)
+        s.clash += [(s.cycle, k) for k in range(8) if both >> k & 1]
+        super().update(uo, uio_out, uio_oe)
+
+    def put(s, pin, v):
+        if pin[0] == "ui":
+            return super().put(pin, v)
+        s.drv_en |= 1 << pin[1]
+        s.drv_v = s.drv_v & ~(1 << pin[1]) | (v & 1) << pin[1]
+
+    def release(s, pin):
+        s.drv_en &= ~(1 << pin[1])
+
+
 class UartMon:
     """Receives 8N1 frames from a chip output. `div` = clocks per bit. Besides decoding, it
     checks that every bit lasts exactly `div` clocks (exact=False on any early transition)."""
@@ -557,8 +596,8 @@ class I2cTiming:
 
 class Bench:
     """Golden model + external models, for developing firmware without an RTL simulator."""
-    def __init__(s, *models):
-        s.chip, s.pads, s.models = Chip(), Pads(), list(models)
+    def __init__(s, *models, pads=None):
+        s.chip, s.pads, s.models = Chip(), pads or Pads(), list(models)
 
     def tick(s, n=1, wr=None, pop=None, mrd=None):
         for _ in range(n):

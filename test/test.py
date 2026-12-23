@@ -11,13 +11,15 @@ import collections, itertools, os, random
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, Timer
+from cocotb.task import bridge, resume
 
 from lyre.isa import *
 from lyre.isa import OPS, MISC, JMP, ALU, SRC, EVT, SACT
 from lyre.asm import assemble, link, min_period
 from lyre.sim import Chip
-from lyre.models import Pads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon
+from lyre.models import Pads, BusPads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon
 from lyre import eth
+from lyre.usb import UsbPort, UsbHost
 
 from pathlib import Path
 FW = lambda n: (Path(__file__).resolve().parent.parent / "fw" / (n + ".s")).read_text()
@@ -39,12 +41,12 @@ class Env:
         s.checked, s.cov = 0, None
         s._fresh()
 
-    def _fresh(s, *models):
-        s.pads, s.models, s.n = Pads(), list(models), 0
+    def _fresh(s, *models, pads=None):
+        s.pads, s.models, s.n = pads or Pads(), list(models), 0
         s.iss = Chip() if s.core is not None else None
 
-    async def start(s, *models):
-        s._fresh(*models)
+    async def start(s, *models, pads=None):
+        s._fresh(*models, pads=pads)
         d = s.dut
         d.ena.value, d.rst_n.value, d.ui_in.value, d.uio_ext.value = 1, 0, s.pads.ui, 0xFF
         s.clock = cocotb.start_soon(Clock(d.clk, 30, unit="ns").start())
@@ -52,9 +54,9 @@ class Env:
         await s.wait(12)
         return s
 
-    async def restart(s, *models):
+    async def restart(s, *models, pads=None):
         """Reset the chip (and the golden model) and attach a new set of external devices."""
-        s._fresh(*models)
+        s._fresh(*models, pads=pads)
         await s.wait(12)
 
     async def _loop(s):
@@ -985,6 +987,42 @@ async def test_ethernet_transmit(dut):
     new = mon.pulses[n:]
     assert len(new) >= 3 and all(w == 4 for _, w in new) and all(15900 < b2 - a2 < 16100 for (a2, _), (b2, _) in zip(new, new[1:])), new
     assert not (await env.rd(0x10 | R_CTRL))[0] & 16 and not (await env.rd(R_CTRL))[0] & 16   # LATE
+
+
+@cocotb.test()
+async def test_usb_device(dut):
+    """fw/usb_*.s: a low-speed USB host enumerates the chip (reset, descriptors, address,
+    configuration, as real hosts do, with keep-alives), reads the HID report descriptor and
+    polls key reports. The host model runs as ordinary blocking code in a thread; every
+    clock it asks for passes through the test bench, in lock-step with the golden model."""
+    port = UsbPort(("uio", 0), ("uio", 1))
+    env = await Env(dut).start(port, pads=BusPads(pull=0xFD))   # D- pulled up, D+ pulled down
+    for e, name in enumerate(("usb_rx", "usb_dev", "usb_tx", "usb_crc")):
+        await env.load(assemble(FW(name))[0], eng=e)
+    await env.setup(3, 0, 0, ins=(FLAG(0), FLAG(1), FLAG(2), 0))
+    await env.setup(2, 0, 25, ins=(UIO(0), 0, 0, 0), presc=171 << 8, pins={8: 0, 9: 1})
+    await env.setup(1, 0, 0, ins=(FLAG(3), FLAG(4), FLAG(7), 0))
+    await env.setup(0, 0, 23, ins=(UIO(0), UIO(1), FLAG(5), 0), presc=171 << 8)
+    await env.wait(200)
+    host = UsbHost(port, resume(env.wait))
+    d = await bridge(host.enumerate)()
+    text = lambda x: x[2:].decode("utf-16-le")
+    assert len(d["device"]) == 18 and d["device8"] == d["device"] and d["device"][8:12] == bytes.fromhex("09120100")
+    assert len(d["config"]) == 34 and d["config255"] == d["config"] and d["config9"] == d["config"][:9]
+    assert (text(d["manufacturer"]), text(d["product"])) == ("S Gupta", "Lyrebird")
+    rep = await bridge(host.hid_setup)(d["config"])
+    assert len(rep) == 45 and rep[-1] == 0xC0
+    assert (await bridge(host.in_)(5, 1)).name == "NAK"         # no key report yet
+    for want, keys in (("DATA0", [0, 0, 0x0F, 0, 0, 0, 0, 0]), ("DATA1", [0] * 8)):
+        await env.push(1, *keys)
+        pk = await bridge(host.in_)(5, 1)
+        assert (pk.name, pk.payload) == (want, bytes(keys))
+    assert (await bridge(host.in_)(6, 0)) is None                # another device's address
+    assert (await env.rd(R_FLAGS))[0] >> 6 & 1                   # configured
+    assert not port.errors and not env.pads.clash and max(host.turnaround) < 3
+    assert max(p.grid for p in port.packets) <= 1.0
+    for e in range(4):
+        assert not (await env.rd(e << 4 | R_CTRL))[0] & 16 and (await env.rd(e << 4 | R_FSTAT))[0] == 0
 
 
 @cocotb.test()

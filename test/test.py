@@ -17,7 +17,7 @@ from lyre.isa import *
 from lyre.isa import OPS, MISC, JMP, ALU, SRC, EVT, SACT
 from lyre.asm import assemble, link, min_period
 from lyre.sim import Chip
-from lyre.models import Pads, BusPads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon
+from lyre.models import Pads, BusPads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon, SwdTarget
 from lyre import eth
 from lyre.usb import UsbPort, UsbHost
 
@@ -49,7 +49,7 @@ class Env:
         s._fresh(*models, pads=pads)
         d = s.dut
         d.ena.value, d.rst_n.value, d.ui_in.value, d.uio_ext.value = 1, 0, s.pads.ui, 0xFF
-        s.clock = cocotb.start_soon(Clock(d.clk, 30, unit="ns").start())
+        s.clock = cocotb.start_soon(Clock(d.clk, 25, unit="ns").start())
         cocotb.start_soon(s._loop())
         await s.wait(12)
         return s
@@ -362,12 +362,12 @@ START, NODATA, READ, NAK, STOP = 1, 2, 4, 8, 16
 @cocotb.test()
 async def test_i2c(dut):
     """I2C controller: write, repeated start, read, NAK, clock stretching, absent device, with
-    every interval on the wires checked against the Fast-mode minimums (33 MHz clock)."""
+    every interval on the wires checked against the Fast-mode minimums (40 MHz clock)."""
     tgt = I2cTarget(("uio", 6), ("uio", 7), 0x50, stretch=97)
-    tm = I2cTiming(("uio", 6), ("uio", 7), 33e6, "fm")
+    tm = I2cTiming(("uio", 6), ("uio", 7), 40e6, "fm")
     env = await Env(dut).start(tgt, tm)
     await env.load(assemble(FW("i2c_ctrl"))[0])
-    await env.setup(3, 0, 21, ins=(UIO(7), UIO(6), 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})  # 359 kHz at 33 MHz
+    await env.setup(3, 0, 26, ins=(UIO(7), UIO(6), 0, 0), od=3, oinit=3, pins={15: 0, 14: 1})  # 357 kHz at 40 MHz
 
     async def i2c(cmd, data=None):
         await env.push(3, cmd, *([] if data is None else [data]))
@@ -1061,6 +1061,42 @@ async def test_usb_device(dut):
     assert max(p.grid for p in port.packets) <= 1.0
     for e in range(4):
         assert not (await env.rd(e << 4 | R_CTRL))[0] & 16 and (await env.rd(e << 4 | R_FSTAT))[0] == 0
+
+
+@cocotb.test()
+async def test_swd(dut):
+    """fw/swd.s: the chip as a debugger on a Serial Wire Debug port. Line reset, DPIDR, power-up,
+    a posted read through the access port, a write read back, a target that says WAIT."""
+    tgt = SwdTarget(("uo", 5), ("uio", 4), waits=1)
+    env = await Env(dut).start(tgt, pads=BusPads(pull=0xFF))
+    await env.load(assemble(FW("swd"))[0])
+    await env.setup(0, 0, 9, ins=(UIO(4), 0, 0, 0), pins={5: 0, 12: 1})
+
+    async def swd(ap, rnw, addr, data=None):
+        bits = (ap, rnw, addr >> 2 & 1, addr >> 3 & 1)
+        await env.push(0, 0x81 | ap << 1 | rnw << 2 | (addr >> 2 & 3) << 3 | (sum(bits) & 1) << 5,
+                       *([] if rnw else data.to_bytes(4, "little")))
+        ack = (await env.recv(0, 1))[0] >> 5
+        if not (rnw and ack == 1):
+            return ack, None, 0
+        r = await env.recv(0, 5)
+        return ack, int.from_bytes(bytes(r[:4]), "little"), r[4]
+
+    await env.push(0, 0)
+    assert await env.recv(0, 1) == [0xFF] and tgt.resets == 1
+    assert await swd(0, 1, 0x0) == (1, 0x2BA01477, 0)
+    assert await swd(0, 0, 0x4, 0x50000000) == (1, None, 0)
+    assert await swd(0, 1, 0x4) == (1, 0xF0000000, 0)
+    assert await swd(0, 0, 0x8, 0x000000F0) == (1, None, 0)
+    assert (await swd(1, 1, 0xC))[0] == 2                          # WAIT once
+    assert (await swd(1, 1, 0xC))[0] == 1
+    assert await swd(0, 1, 0xC) == (1, 0x24770011, 0)
+    assert await swd(0, 0, 0x8, 0) == (1, None, 0)
+    assert await swd(1, 0, 0x4, 0xC0FFEE01) == (1, None, 0)
+    assert (await swd(1, 1, 0x4))[0] == 1 and await swd(0, 1, 0xC) == (1, 0xC0FFEE01, 0)
+    await env.wait(300)
+    assert not tgt.errors and not env.pads.clash, tgt.errors[:3]
+    assert not (await env.rd(R_CTRL))[0] & 16                      # LATE
 
 
 @cocotb.test()

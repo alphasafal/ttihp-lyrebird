@@ -6,7 +6,7 @@ import os, random, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 from lyre.isa import *
 from lyre.asm import assemble, link, min_period
-from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon, BusPads
+from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon, BusPads, SwdTarget
 from lyre import eth
 from lyre.usb import UsbPort, UsbHost, Stall, data as usb_data
 
@@ -187,17 +187,18 @@ def test_i2c_write_then_read():
 
 def test_i2c_wire_timing():
     """Every interval on the wires meets the I2C specification minimum at the two advertised
-    settings (33 MHz clock), with and without clock stretching; one PERIOD lower fails."""
-    for period, mode, stretch in ((82, "sm", 0), (82, "sm", 500), (21, "fm", 0), (21, "fm", 137), (20, "fm", 0)):
+    settings (40 MHz clock: PERIOD 99 is 99 kHz, PERIOD 26 is 357 kHz), with and without clock
+    stretching; at PERIOD 24 SCL low is 1.25 us, under the Fast-mode minimum of 1.3."""
+    for period, mode, stretch in ((99, "sm", 0), (99, "sm", 500), (26, "fm", 0), (26, "fm", 137), (24, "fm", 0)):
         b, tgt = i2c_bench(period, stretch)
-        tm = I2cTiming(("uio", 6), ("uio", 7), 33e6, mode)
+        tm = I2cTiming(("uio", 6), ("uio", 7), 40e6, mode)
         b.models.append(tm)
         r = [i2c(b, START, 0xA0), i2c(b, 0, 0x10), i2c(b, START, 0xA1), i2c(b, READ | NAK | STOP)]
         b.tick(4000)
         r.append(i2c(b, START | STOP, 0x42 << 1))
         b.tick(4000)
         assert r[:3] == [0, 0, 0] and r[4] == 1 and all(tm.seen.values())
-        assert bool(tm.bad) == (period == 20), (period, mode, stretch, tm.bad[:3])
+        assert bool(tm.bad) == (period == 24), (period, mode, stretch, tm.bad[:3])
 
 def test_i2c_nack_on_wrong_address():
     b, tgt = i2c_bench()
@@ -459,7 +460,7 @@ def eth_setup(b, mon_pins=(2, 3)):
     return sym
 
 def test_ethernet_10base_t_transmit():
-    """Frames of 64 to 900 bytes leave as 10 Mbit/s Manchester code with every half bit exactly
+    """Frames of 64 to 718 bytes leave as 10 Mbit/s Manchester code with every half bit exactly
     2 clocks (40 MHz), complete preamble, correct check sequence and a proper end; link pulses
     of 100 ns come every 16 ms while the line is idle."""
     mon = EthMon(("uio", 2), ("uio", 3))
@@ -497,6 +498,75 @@ def test_ethernet_10base_t_transmit():
     b.push(0, 1)
     b.until(lambda: len(mon.frames) == 7, 200000)
     assert mon.frames[6]["data"] == frames[3] and not mon.frames[6]["problems"]
+
+def swd_bench(period=9, **kw):
+    tgt = SwdTarget(("uo", 5), ("uio", 4), **kw)
+    b = Bench(tgt, pads=BusPads(pull=0xFF))
+    b.load(assemble(FW("swd"))[0])
+    setup(b, 0, 0, period, ins=(UIO(4), 0, 0, 0), pins={5: 0, 12: 1})
+    return b, tgt
+
+def swd(b, ap, rnw, addr, data=None, limit=20000):
+    """One SWD transfer through fw/swd.s. Returns (ack, data or None, parity fault)."""
+    bits = (ap, rnw, addr >> 2 & 1, addr >> 3 & 1)
+    b.push(0, 0x81 | ap << 1 | rnw << 2 | (addr >> 2 & 3) << 3 | (sum(bits) & 1) << 5,
+           *([] if rnw else data.to_bytes(4, "little")))
+    def get(n):
+        out = []
+        for _ in range(n):
+            b.until(lambda: b.chip.u[0].rx, limit)
+            out.append(b.pop(0))
+        return out
+    ack = get(1)[0] >> 5
+    if not (rnw and ack == 1):
+        return ack, None, 0
+    r = get(5)
+    return ack, int.from_bytes(bytes(r[:4]), "little"), r[4]
+
+def test_swd_debug_port():
+    """fw/swd.s as a debugger: line reset and JTAG-to-SWD, then the first steps every debugger
+    takes with an ARM core: read DPIDR, power up the debug domain, select the access port's
+    ID bank and read its ID through a posted read. Every bit the target sees is checked."""
+    b, tgt = swd_bench()
+    b.push(0, 0)
+    b.until(lambda: b.chip.u[0].rx)
+    assert b.pop(0) == 0xFF and tgt.resets == 1 and tgt.state == "reset"
+    assert swd(b, 0, 1, 0x0) == (1, 0x2BA01477, 0)                  # DPIDR
+    assert swd(b, 1, 1, 0xC)[0] == 4                                # the access port before power-up: FAULT
+    assert swd(b, 0, 0, 0x4, 0x50000000) == (1, None, 0)            # CTRL/STAT: power up, please
+    assert swd(b, 0, 1, 0x4) == (1, 0xF0000000, 0)                  # ... acknowledged
+    assert swd(b, 0, 0, 0x8, 0x000000F0) == (1, None, 0)            # SELECT: access port 0, bank 15
+    assert swd(b, 1, 1, 0xC)[0] == 1                                # read its ID register (posted)
+    assert swd(b, 0, 1, 0xC) == (1, 0x24770011, 0)                  # RDBUFF: here it is
+    assert swd(b, 0, 0, 0x8, 0) == (1, None, 0)
+    for v in (0xDEADBEEF, 0x00000001, 0x80000000, 0xFFFFFFFF, 0):   # write and read back, both parities
+        assert swd(b, 1, 0, 0x4, v) == (1, None, 0)
+        assert swd(b, 1, 1, 0x4)[0] == 1 and swd(b, 0, 1, 0xC) == (1, v, 0)
+    b.tick(400)
+    assert not tgt.errors and not b.pads.clash and not b.chip.u[0].late, tgt.errors[:3]
+    assert ("AP", "write", 4, 0xDEADBEEF) in tgt.log
+    gaps = {y - x for x, y in zip(tgt.rises, tgt.rises[1:])}
+    assert min(gaps) == 20, sorted(gaps)[:4]                        # SWCLK never faster than 2 x (PERIOD + 1) clocks
+
+def test_swd_wait_parity_and_silence():
+    """A target that says WAIT, one that sends wrong parity, and no target at all."""
+    b, tgt = swd_bench(waits=2)
+    b.push(0, 0); b.until(lambda: b.chip.u[0].rx); b.pop(0)
+    assert swd(b, 0, 1, 0x0)[1] == 0x2BA01477
+    assert swd(b, 0, 0, 0x4, 0x50000000)[0] == 1
+    assert [swd(b, 1, 1, 0x0)[0] for _ in range(3)] == [2, 2, 1]    # WAIT twice, then OK
+    assert swd(b, 0, 1, 0x0) == (1, 0x2BA01477, 0)                  # the line still works after a WAIT
+    tgt.bad_parity = 1
+    assert swd(b, 0, 1, 0x0)[1:] == (0x2BA01477, 1)                 # the firmware reports the bad parity
+    assert swd(b, 0, 1, 0x0) == (1, 0x2BA01477, 0)
+    b.tick(400)
+    assert not tgt.errors and not b.pads.clash and not b.chip.u[0].late, tgt.errors[:3]
+    b, tgt = swd_bench(present=False)
+    b.push(0, 0); b.until(lambda: b.chip.u[0].rx); b.pop(0)
+    assert swd(b, 0, 1, 0x0) == (7, None, 0)                        # nobody there: the pull-up answers 111
+    assert swd(b, 0, 0, 0x4, 0x12345678) == (7, None, 0)            # ... and the data of a write is not sent
+    b.tick(400)
+    assert not b.chip.u[0].late and b.chip.u[0].run
 
 def usb_bench(tbit=80 / 3, jitter=0.0, seed=1):
     """fw/usb_*.s on the four engines, D- on uio[0] and D+ on uio[1], and a host on the bus."""

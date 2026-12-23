@@ -547,6 +547,120 @@ class ManchesterDrv:
         return not s.plan
 
 
+class SwdTarget:
+    """A debug port that speaks Serial Wire Debug (ARM ADIv5), written from the protocol's
+    rules: it takes SWDIO on every rising edge of SWCLK and changes its own output on that
+    edge. After the JTAG-to-SWD sequence and a line reset (50 clocks with SWDIO high) it
+    answers requests: the DP registers DPIDR, CTRL/STAT, SELECT and RDBUFF, and an access port
+    whose reads are posted (the value comes with the next read, or from RDBUFF).
+    `errors` lists what a real port would not have accepted. Needs BusPads."""
+    OK, WAIT, FAULT = 1, 2, 4
+
+    def __init__(s, clk, dio, idcode=0x2BA01477, waits=0, bad_parity=0, present=True):
+        s.clk, s.dio, s.idcode, s.waits, s.bad_parity, s.present = clk, dio, idcode, waits, bad_parity, present
+        s.pclk, s.pdio, s.t = 0, 1, 0
+        s.ones, s.hist, s.sel, s.last50 = 0, 0, False, None    # last50: the edge that ended the last run of 50 ones
+        s.state, s.bits, s.plan, s.n = "off", [], [], 0     # plan: what is done on the coming rising edges
+        s.ctrl = s.select = s.rdbuff = 0
+        s.ap = {(0, 0xF, 0xC): 0x24770011}                     # the access port's ID register
+        s.rises, s.errors, s.log, s.resets = [], [], [], 0
+        s.req, s.first = None, True
+
+    def _err(s, what):
+        s.errors.append((s.t, what))
+
+    def _request(s, p):
+        b = s.bits
+        apndp, rnw, a = b[1], b[2], (b[3] | b[4] << 1) << 2
+        if not (b[0] == 1 and b[6] == 0 and b[7] == 1 and b[5] == b[1] ^ b[2] ^ b[3] ^ b[4]):
+            if b != [1] * 8:                                   # (eight ones are the start of a line reset)
+                s._err(f"bad request {b}")
+            s.state = "off"
+            return
+        ack = s.OK
+        if s.first and not (not apndp and rnw and a == 0):
+            s._err("the first transfer after a line reset must read DPIDR")
+        s.first = False
+        if apndp and s.waits:
+            s.waits, ack = s.waits - 1, s.WAIT
+        elif apndp and not s.ctrl >> 29 & 1:
+            ack = s.FAULT                                      # the debug domain is not powered up
+        s.req = (apndp, rnw, a, ack)
+        out = [ack & 1, ack >> 1 & 1, ack >> 2]
+        if ack == s.OK and rnw:
+            if apndp:
+                v, s.rdbuff = s.rdbuff, s.ap.get((s.select >> 24, s.select >> 4 & 15, a), 0)
+            else:
+                v = {0: s.idcode, 4: s.ctrl, 8: 0, 12: s.rdbuff}[a]
+            par = bin(v).count("1") & 1
+            if s.bad_parity:
+                s.bad_parity, par = s.bad_parity - 1, par ^ 1
+            out += [v >> k & 1 for k in range(32)] + [par]
+            s.log.append(("AP" if apndp else "DP", "read", a, v))
+        # The request was rising edges 1 to 8. Edge 9 (the end of the turnaround) puts the first
+        # bit of the answer on the line, each edge after it the next, then the line is released
+        # and one more edge passes (turnaround). The data of a write is taken on edges 14 to 46.
+        s.plan = [("out", x) for x in out] + [("release",), ("idle",)]
+        if ack == s.OK and not rnw:
+            s.plan += [("in",)] * 32 + [("write",)]
+        s.state, s.bits = "busy", []
+
+    def _write(s):
+        apndp, rnw, a, ack = s.req
+        v = sum(x << k for k, x in enumerate(s.bits[:32]))
+        if bin(v).count("1") & 1 != s.bits[32]:
+            s._err("write data parity")
+            return
+        s.log.append(("AP" if apndp else "DP", "write", a, v))
+        if apndp:
+            s.ap[(s.select >> 24, s.select >> 4 & 15, a)] = v
+        elif a == 4:
+            s.ctrl = v & 0x50000000 | (v & 0x50000000) << 1    # power-up requests are acknowledged at once
+        elif a == 8:
+            s.select = v
+
+    def step(s, p):
+        s.t += 1
+        clk, dio = p.get(s.clk), p.get(s.dio)
+        if clk and not s.pclk and s.present:
+            s.rises.append(s.t)
+            act = s.plan.pop(0) if s.plan else None
+            host = act is None or act[0] in ("in", "write")
+            if act and act[0] == "out":
+                if p.driven(s.dio):
+                    s._err("the host drives SWDIO while the target answers")
+                p.put(s.dio, act[1])
+            elif act and act[0] == "release":
+                p.release(s.dio)
+            if host:                                           # a bit from the host
+                if not p.driven(s.dio):
+                    s._err("SWDIO is not driven for a bit the host sends")
+                if dio != s.pdio:
+                    s._err("SWDIO changed as SWCLK rose")
+                s.ones = s.ones + 1 if dio else 0
+                if s.ones >= 50:
+                    s.last50 = len(s.rises)
+                s.hist = (s.hist >> 1 | dio << 15) & 0xFFFF
+                if s.hist == 0xE79E and s.last50 == len(s.rises) - 16:   # the sequence counts only right after 50 ones
+                    s.sel = True
+                if act and act[0] == "in":
+                    s.bits.append(dio)
+                elif act and act[0] == "write":
+                    s.bits.append(dio); s._write(); s.state, s.bits = "idle", []
+                elif s.ones >= 50:
+                    if s.sel and s.state != "reset":
+                        s.resets += 1
+                    s.state, s.bits, s.first = ("reset" if s.sel else "off"), [], True
+                elif s.state in ("idle", "reset") and (s.bits or dio):
+                    s.state = "idle"
+                    s.bits.append(dio)
+                    if len(s.bits) == 8:
+                        s._request(p)
+            if s.state == "busy" and not s.plan:
+                s.state = "idle"
+        s.pclk, s.pdio = clk, dio
+
+
 class I2cTiming:
     """Measures I2C bus timing on the wires and records every interval shorter than the
     specification. `clk_hz` converts clocks to seconds; `mode` is "sm" (100 kHz) or "fm"

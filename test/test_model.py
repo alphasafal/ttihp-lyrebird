@@ -709,6 +709,23 @@ def test_can_receiver_when_the_host_does_not_read():
     assert can_records(raw) == sent
     can_clean(b, node, 80)
 
+def test_can_to_uart_gateway_without_a_host():
+    """All four engines as one device: three receive CAN and acknowledge it, the fourth takes
+    the records they produce and sends them out of a UART at 1 Mbaud. The host loads the
+    programs and then does nothing."""
+    b, node, sym = can_bench()
+    mon = UartMon(("uo", 4), 40)
+    b.models.append(mon)
+    b.load(assemble(FW("uart_tx").replace("pull", "take"))[0], eng=3)   # the same transmitter, fed by an engine
+    setup(b, 3, 0, 39, oinit=1, pins={4: 0})
+    for f in CAN_FRAMES:
+        node.send(**f)
+    can_run(b, node, read=False)
+    b.tick(14 * 10 * 40)                                        # the last record leaves the UART
+    assert can_records(mon.bytes) == [can_expect(**f) for f in CAN_FRAMES] and mon.exact and not mon.errors
+    assert all(f["acked"] for f in node.frames)
+    can_clean(b, node, 80)
+
 def usb_bench(tbit=80 / 3, jitter=0.0, seed=1):
     """fw/usb_*.s on the four engines, D- on uio[0] and D+ on uio[1], and a host on the bus."""
     port = UsbPort(("uio", 0), ("uio", 1), tbit=tbit, jitter=jitter, seed=seed)

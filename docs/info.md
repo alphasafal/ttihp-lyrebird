@@ -24,7 +24,8 @@ Any engine output can be routed to any output pin and any engine input can liste
 to any output, or to one of eight shared flags. Outputs can be push-pull, open-drain or
 inverted (for differential pairs). An engine can take the bytes the engine before it
 produces, so the four can work as the stages of one protocol: the repository has a low-speed
-USB keyboard built that way, and a 10BASE-T transmitter.
+USB keyboard built that way, a 10BASE-T transmitter, and a CAN receiver that acknowledges
+what it receives.
 
 A host loads programs, configures the engines, exchanges data through FIFOs or through the
 engines' memories, and can single-step and inspect every engine over an SPI port.
@@ -50,7 +51,8 @@ Full documentation: `docs/architecture.md` (design and register map) and `docs/i
 6. Write bytes to register 6 (the FIFO): they appear on `uo[4]` as 8N1 UART frames.
 
 The repository's `test/test.py` does exactly this in simulation, and the same for UART
-receive, SPI in all four modes, I2C in both roles, USB, Ethernet and the other protocols.
+receive, SPI in all four modes, I2C in both roles, USB, Ethernet, CAN, Serial Wire Debug and
+the other protocols.
 `host/lyrebird.py` is a MicroPython driver for the demo board's RP2350.
 
 ## External hardware

@@ -13,7 +13,8 @@
 
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
-  "PL_TARGET_DENSITY_PCT": 50,
+  "//": "Lyrebird: the cells fill about a third of the area the macros leave; 42 spreads them out.",
+  "PL_TARGET_DENSITY_PCT": 42,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
@@ -28,6 +29,17 @@
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
   "RUN_POST_GRT_RESIZER_TIMING": 1,
 
+  "//": "Global routing: keep Metal2 emptier (cell pins and the power stripes' via stacks live there) and",
+  "//": "trust Metal3 and Metal4 more. Values per layer, Metal1 to TopMetal1; other entries on this",
+  "//": "shuttle with several SRAM macros route with the same ones.",
+  "GRT_ADJUSTMENT": 0.1,
+  "GRT_LAYER_ADJUSTMENTS": [0, 0.35, 0.1, 0.1, 0],
+
+  "//": "Detailed routing that has not converged after 20 iterations is not going to (a healthy run",
+  "//": "needs fewer than 15); without a limit a bad floorplan runs into the 6 hour limit of the job.",
+  "DRT_OPT_ITERS": 20,
+  "DRT_ANTENNA_REPAIR_ITERS": 2,
+
   "//": "RUN_LINTER, LINTER_INCLUDE_PDK_MODELS - Disabling the linter is not recommended!",
   "RUN_LINTER": 1,
   "LINTER_INCLUDE_PDK_MODELS": 1,
@@ -40,23 +52,31 @@
   "//": "This section, src/pdn_cfg.tcl, librelane_plugin_sram_pdn.py and odb_stripes.py follow Tiny Tapeout's",
   "//": "example for this macro family, https://github.com/TinyTapeout/ttihp-cmos5l-sram-example (Apache-2.0).",
 
-  "//": "Insert the Project.ExtendPowerStripes step (librelane_plugin_sram_pdn.py) after the PDN generator.",
+  "//": "Insert the Project.ExtendPowerStripes step (librelane_plugin_sram_pdn.py) after the PDN generator,",
+  "//": "and Project.RouteReport (librelane_plugin_route_report.py) after detailed routing: it prints where",
+  "//": "the router left violations, if any, and changes nothing.",
   "meta": {
     "flow": "Classic",
-    "substituting_steps": { "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes" }
+    "substituting_steps": {
+      "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes",
+      "+OpenROAD.DetailedRouting": "Project.RouteReport"
+    }
   },
 
   "//": "Macro views straight from the PDK (sg13cmos5l_sram is a link to sg13g2_sram).",
-  "//": "The macros (236.8 x 191.34 um) sit along the bottom edge, flipped (FS) so that their pins, on the",
-  "//": "macro's bottom edge, face up towards the logic. x = 3.36 + k * 449.6 um: 449.6 = 10 PDN pitches,",
-  "//": "so every macro meets the power stripes (PDN_V* below) on the same columns as the first.",
+  "//": "The macros (236.8 x 191.34 um) stand side by side along the bottom edge, at the right, away from",
+  "//": "the pins in the top left corner; flipped (FS) so that their pins, on the macro's bottom edge, face",
+  "//": "up towards the logic. x = 3.36 + n * 44.96 um, 269.76 um apart (6 PDN pitches), so every macro",
+  "//": "meets the power stripes (PDN_V* below) on the same columns. The first floorplan had the macros",
+  "//": "449.6 um apart with logic in the channels between them, and detailed routing did not converge:",
+  "//": "601 violations were left after 64 iterations, most of them shorts on Metal4.",
   "MACROS": {
     "RM_IHPSG13_1P_512x16_c2_bm_bist": {
       "instances": {
-        "core.mem0.sram": { "location": [3.36, 3.78], "orientation": "FS" },
-        "core.mem1.sram": { "location": [452.96, 3.78], "orientation": "FS" },
-        "core.mem2.sram": { "location": [902.56, 3.78], "orientation": "FS" },
-        "core.mem3.sram": { "location": [1352.16, 3.78], "orientation": "FS" }
+        "core.mem0.sram": { "location": [632.80, 3.78], "orientation": "FS" },
+        "core.mem1.sram": { "location": [902.56, 3.78], "orientation": "FS" },
+        "core.mem2.sram": { "location": [1172.32, 3.78], "orientation": "FS" },
+        "core.mem3.sram": { "location": [1442.08, 3.78], "orientation": "FS" }
       },
       "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_512x16_c2_bm_bist.gds"],
       "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_512x16_c2_bm_bist.lef"],
@@ -67,6 +87,11 @@
       }
     }
   },
+
+  "//": "No standard cells in the 33 um gaps between the macros (2 x 17 > 33) or in the strip that is left",
+  "//": "between the last macro and the right edge: cells there could only be reached around the macros.",
+  "FP_MACRO_HORIZONTAL_HALO": 17,
+  "FP_OBSTRUCTIONS": [[1678.88, 3.78, 1721.28, 205.12]],
 
   "//": "The SRAM has two supply rails (VDD!, VDDARRAY!) and one ground rail (VSS!).",
   "PDN_MACRO_CONNECTIONS": [
@@ -82,8 +107,9 @@
 
   "//": "PDN: pdngen does not connect the SRAMs; they are powered by ExtendPowerStripes instead.",
   "PDN_CFG": "dir::pdn_cfg.tcl",
-  "//": "Extra power stripe pairs over the SRAMs' bit-cell arrays, for better power delivery to the macros.",
-  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,
+  "//": "No extra stripe pairs over the SRAMs' bit-cell arrays: every stripe runs the full height of the",
+  "//": "block, through the logic above the macros, and the grid's own stripes (7 pairs per macro) are enough.",
+  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": false,
   "//": "pdngen checks the SRAMs' power connections before ExtendPowerStripes makes them, so errors are expected at this stage.",
   "ERROR_ON_PDN_VIOLATIONS": 0,
 

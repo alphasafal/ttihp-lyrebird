@@ -259,7 +259,8 @@ receiver (23), Manchester transmitter (10) and clock-recovering receiver (34):
 `fw/manchester_tx.s`, `fw/manchester_rx.s`.
 A low-speed USB keyboard on all four engines (73 + 487 + 63 + 21 words): `fw/usb_rx.s`,
 `fw/usb_dev.s`, `fw/usb_tx.s`, `fw/usb_crc.s`. A 10BASE-T transmitter on two (129 words):
-`fw/eth_tx.s`. A Serial Wire Debug host (128 words): `fw/swd.s`. A CAN receiver that
+`fw/eth_tx.s`. A Serial Wire Debug host (128 words): `fw/swd.s`. A JTAG host (12 words):
+`fw/jtag.s`. A CAN receiver that
 acknowledges, on three engines running one image (192 words): `fw/can_rx.s`.
 
 CRC-16 (USB polynomial, reflected 0xA001) over the bits being shifted in, one instruction per

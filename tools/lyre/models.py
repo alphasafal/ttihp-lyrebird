@@ -708,6 +708,54 @@ class I2cTiming:
         s.pscl, s.psda, s.t = scl, sda, s.t + 1
 
 
+class JtagTap:
+    """A JTAG test access port: the 16-state controller, a 4-bit instruction register that
+    captures 0b0001, and three data registers: IDCODE (instruction 0xE, selected by reset),
+    a 16-bit register that can be written and read back (0x8), and BYPASS (anything else).
+    TMS and TDI are taken on the rising edge of TCK and must not move in the clock before or
+    after it; TDO changes on the falling edge. `errors` lists violations."""
+    NEXT = dict(TLR=("RTI", "TLR"), RTI=("RTI", "SDR"), SDR=("CDR", "SIR"), CDR=("SHDR", "E1DR"), SHDR=("SHDR", "E1DR"),
+                E1DR=("PDR", "UDR"), PDR=("PDR", "E2DR"), E2DR=("SHDR", "UDR"), UDR=("RTI", "SDR"), SIR=("CIR", "TLR"),
+                CIR=("SHIR", "E1IR"), SHIR=("SHIR", "E1IR"), E1IR=("PIR", "UIR"), PIR=("PIR", "E2IR"), E2IR=("SHIR", "UIR"),
+                UIR=("RTI", "SDR"))
+
+    def __init__(s, tck, tms, tdi, tdo, idcode=0x4BA00477):
+        s.pins, s.tdo, s.idcode = (tck, tms, tdi), tdo, idcode
+        s.state, s.ir, s.user, s.sh, s.n = "TLR", 0xE, 0, 0, 1
+        s.hist, s.check, s.errors, s.rises = [], None, [], []            # rises: the clocks on which TCK rose
+
+    def step(s, p):
+        now = tuple(p.get(x) for x in s.pins)
+        s.hist = (s.hist + [now])[-2:]
+        if s.check is not None and now[1:] != s.check:
+            s.errors.append((p.cycle, "TMS or TDI moved in the clock after TCK rose"))
+        s.check = None
+        if len(s.hist) < 2 or s.hist[0][0] == now[0]:
+            return
+        tck, tms, tdi = now
+        if not tck:                                             # falling edge: TDO
+            p.put(s.tdo, s.sh & 1 if s.state in ("SHDR", "SHIR") else 1)
+            return
+        s.rises.append(p.cycle)
+        if s.hist[0][1:] != now[1:]:
+            s.errors.append((p.cycle, "TMS or TDI moved in the clock before TCK rose"))
+        s.check = now[1:]
+        st = s.state
+        if st == "TLR":
+            s.ir = 0xE
+        elif st == "CDR":
+            s.sh, s.n = {0xE: (s.idcode, 32), 0x8: (s.user, 16)}.get(s.ir, (0, 1))
+        elif st == "CIR":
+            s.sh, s.n = 0b0001, 4
+        elif st in ("SHDR", "SHIR"):
+            s.sh = s.sh >> 1 | tdi << (s.n - 1)
+        elif st == "UDR" and s.ir == 0x8:
+            s.user = s.sh
+        elif st == "UIR":
+            s.ir = s.sh
+        s.state = s.NEXT[st][tms]
+
+
 class CanSender:
     """A CAN node that sends frames and looks for the acknowledgement.
 

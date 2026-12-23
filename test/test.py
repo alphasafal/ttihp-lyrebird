@@ -17,7 +17,7 @@ from lyre.isa import *
 from lyre.isa import OPS, MISC, JMP, ALU, SRC, EVT, SACT
 from lyre.asm import assemble, link, min_period
 from lyre.sim import Chip
-from lyre.models import Pads, BusPads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon, SwdTarget, CanSender
+from lyre.models import Pads, BusPads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon, SwdTarget, CanSender, JtagTap
 from lyre import eth
 from lyre.usb import UsbPort, UsbHost
 
@@ -1176,6 +1176,41 @@ async def test_swd(dut):
     assert (await swd(1, 1, 0x4))[0] == 1 and await swd(0, 1, 0xC) == (1, 0xC0FFEE01, 0)
     await env.wait(300)
     assert not tgt.errors and not env.pads.clash, tgt.errors[:3]
+    assert not (await env.rd(R_CTRL))[0] & 16                      # LATE
+
+
+@cocotb.test()
+async def test_jtag(dut):
+    """fw/jtag.s: the chip as a JTAG host on a TAP model that checks setup and hold. Reset,
+    IDCODE, an instruction scan, a data register written and read back. TCK = clk/6."""
+    tap = JtagTap(("uo", 0), ("uo", 1), ("uo", 2), ("ui", 4))
+    env = await Env(dut).start(tap)
+    await env.load(assemble(FW("jtag"))[0])
+    await env.setup(0, 0, 2, ins=(UI(4), 0, 0, 0), pins={0: 0, 1: 1, 2: 2})
+
+    async def jtag(tms, tdi=()):
+        tms, out = list(tms), []
+        tdi = list(tdi) + [0] * (len(tms) - len(tdi))
+        for i in range(0, len(tms), 8):
+            n = len(tms[i:i + 8])
+            await env.push(0, n, *(sum(x << k for k, x in enumerate(bits[i:i + 8])) for bits in (tms, tdi)))
+            v = (await env.recv(0, 1))[0]
+            assert v & ((1 << 8 - n) - 1) == 0
+            out += [v >> 8 - n + k & 1 for k in range(n)]
+        return out
+
+    async def scan(value, n, ir=False):
+        await jtag([1, 1, 0, 0] if ir else [1, 0, 0])
+        out = await jtag([0] * (n - 1) + [1], [value >> k & 1 for k in range(n)])
+        await jtag([1, 0])
+        return sum(x << k for k, x in enumerate(out))
+
+    await jtag([1] * 5 + [0])
+    assert tap.state == "RTI" and await scan(0, 32) == 0x4BA00477
+    assert await scan(0x8, 4, ir=True) == 0b0001 and tap.ir == 0x8
+    assert await scan(0xBEEF, 16) == 0 and tap.user == 0xBEEF and await scan(0, 16) == 0xBEEF
+    gaps = [y - x for x, y in zip(tap.rises, tap.rises[1:])]
+    assert min(gaps) == 6 and not tap.errors, tap.errors[:3]
     assert not (await env.rd(R_CTRL))[0] & 16                      # LATE
 
 

@@ -1,22 +1,46 @@
 #!/usr/bin/env python3
-"""Do the firmware tests notice broken firmware?  python3 test/break_fw.py [words of a name]   (3 minutes)
+"""Do the firmware tests notice broken firmware?  python3 test/break_fw.py [program: words of a name]   (3 minutes)
 
-Each entry below is a small, plausible error planted in fw/can_rx.s. For every one of them at
-least one of the CAN tests of test_model.py has to fail; an error no test notices is reported
-and makes this script fail. It is mutation testing for a program instead of for the RTL
-(test/mutate.py does that), and it exists because a test of a receiver can pass for the wrong
-reason: this is how the tests were found to miss a dropped byte at three of the four places
-where a record can meet a full FIFO.
+Each entry below is a small, plausible error planted in a program (fw/can_rx.s, fw/jtag.s or
+fw/swd.s).
+For every one of them at least one test of that program in test_model.py has to fail; an
+error no test notices is reported and makes this script fail. It is mutation testing for a
+program instead of for the RTL (test/mutate.py does that), and it exists because a test of a
+protocol can pass for the wrong reason. This is how the CAN tests were found to miss a dropped
+byte at three of the four places where a record can meet a full FIFO, and the JTAG test to
+say nothing about the unused bits of a reply or the level TCK rests at.
 """
 import sys, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_model as tm
 
-TESTS = ["test_can_receiver_drops_what_is_wrong", "test_can_receiver_when_the_host_does_not_read",
-         "test_can_receiver_with_acknowledge", "test_can_receiver_bit_rates_and_senders_off_frequency"]
+TESTS = {"can_rx": ["test_can_receiver_drops_what_is_wrong", "test_can_receiver_when_the_host_does_not_read",
+                    "test_can_receiver_with_acknowledge", "test_can_receiver_bit_rates_and_senders_off_frequency"],
+         "jtag": ["test_jtag_host"], "swd": ["test_swd_debug_port", "test_swd_wait_parity_and_silence"]}
 L = lambda *lines: "".join(l + "\n" for l in lines)
-BREAKS = [
+JTAG = [
+    ("TDI changes as TCK rises", L("        sho   r0, lsb, 2             ; TDI out", "      @ shi   r3, lsb, 0, set 0      ; TCK high: the target takes TMS and TDI, we take TDO"),
+     L("      @ shi   r3, lsb, 0, set 0", "        sho   r0, lsb, 2")),
+    ("TMS changes as TCK rises", L("bit:  @ sho   r1, lsb, 1, clr 0      ; TMS out, TCK low", "        sho   r0, lsb, 2             ; TDI out",
+                                   "      @ shi   r3, lsb, 0, set 0      ; TCK high: the target takes TMS and TDI, we take TDO"),
+     L("bit:  @ clr   0", "        sho   r0, lsb, 2", "      @ shi   r3, lsb, 0, set 0", "        sho   r1, lsb, 1")),
+    ("TMS and TDI on each other's pins", "sho   r1, lsb, 1, clr 0", "sho   r1, lsb, 2, clr 0"),
+    ("TDO bits put in at the wrong end", "shi   r3, lsb, 0, set 0", "shi   r3, msb, 0, set 0"),
+    ("a reply keeps bits of the command before", L("        ldi   r3, 0"), L("        nop")),
+    ("TCK is left high between commands", L("      @ clr   0", "        push  r3"), L("      @ nop", "        push  r3")),
+]
+SWD = [
+    ("the line reset has 48 ones, not 50", "seq:    .word 0xFFFF                 ; 64 clocks with SWDIO high (50 are needed)", "seq:    .word 0x0000"),
+    ("the code that leaves JTAG is wrong", ".word 0xE79E", ".word 0xE79F"),
+    ("the line is not released for the answer", L("      @ clr   CLK                    ; turnaround: let go of the line for one clock", "        rel   DIO"),
+     L("      @ clr   CLK", "        nop")),
+    ("the parity of a write is inverted", L("        xor   r0, r1", "        stm   r0, [r3]               ; bit 0 is the parity; only that bit is sent"),
+     L("        xor   r0, r1", "        not   r0", "        stm   r0, [r3]")),
+    ("the answer is read as two bits", L("        ldi   r1, 3", "        call  rbits                  ; the answer, three bits"), L("        ldi   r1, 2", "        call  rbits")),
+    ("the parity of a read is not checked", L("        push  r3                     ; all 33 bits xored: 0 if the parity was right"), L("        ldi   r3, 0", "        push  r3")),
+]
+CAN = [
     ("acknowledges without looking at the CRC", L("        jlo   in3, bad               ; and the CRC right: only then"), ""),
     ("accepts a dominant bit after the CRC", L("        jlo   in0, bad               ; it has to be recessive,"), L("        nop")),
     ("wrong CRC polynomial", "0x4CD1", "0x4CD3"),
@@ -41,26 +65,29 @@ BREAKS = [
      L("rs2:  @ tst   0", "        jc    integ                  ; six recessive bits"), L("rs2:  @ tst   0", "        jlo   in2, tail", "        jc    integ")),
 ]
 
+BREAKS = [("can_rx", *x) for x in CAN] + [("jtag", *x) for x in JTAG] + [("swd", *x) for x in SWD]
+
 def main():
     real, missed, t0 = tm.FW, [], time.time()
-    for k in TESTS:
-        getattr(tm, k)()                                        # the real program passes them all
-    for name, old, new in [x for x in BREAKS if " ".join(sys.argv[1:]) in x[0]]:
-        src = real("can_rx")
+    for tests in TESTS.values():
+        for k in tests:
+            getattr(tm, k)()                                    # the real programs pass them all
+    chosen = [x for x in BREAKS if " ".join(sys.argv[1:]) in f"{x[0]}: {x[1]}"]
+    for prog, name, old, new in chosen:
+        src = real(prog)
         assert src.count(old) == 1, f"{name}: the text to change occurs {src.count(old)} times"
-        tm.FW = lambda n, s=src.replace(old, new): s if n == "can_rx" else real(n)
-        for k in TESTS:
+        tm.FW = lambda n, s=src.replace(old, new), p=prog: s if n == p else real(n)
+        for k in TESTS[prog]:
             try:
                 getattr(tm, k)()
             except Exception:
-                print(f"noticed by {k[len('test_can_receiver_'):]:36} {name}", flush=True)
+                print(f"noticed by {k[5:]:54} {prog}: {name}", flush=True)
                 break
         else:
-            print(f"NOT NOTICED {'':36} {name}", flush=True)
+            print(f"NOT NOTICED {'':53} {prog}: {name}", flush=True)
             missed.append(name)
     tm.FW = real
-    print(f"{len(BREAKS) - len(missed)} of {len(BREAKS)} broken versions of fw/can_rx.s noticed" if len(sys.argv) < 2 else f"missed: {missed}",
-          f"({time.time() - t0:.0f} s)")
+    print(f"{len(chosen) - len(missed)} of {len(chosen)} broken programs noticed ({time.time() - t0:.0f} s)")
     sys.exit(bool(missed))
 
 if __name__ == "__main__":

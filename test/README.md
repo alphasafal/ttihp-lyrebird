@@ -6,7 +6,7 @@ Three entry points. See `docs/verification.md` for what each layer is for.
 # from the repository root
 python3 test/test_model.py       # firmware on the golden model against device models (Python only)
 python3 test/test_quickstart.py  # the code blocks of fpga/README.md, host driver against the model
-python3 test/break_fw.py         # 20 broken versions of fw/can_rx.s: each has to fail a test (4 minutes)
+python3 test/break_fw.py         # 32 broken versions of fw/can_rx.s, jtag.s and swd.s: each has to fail a test (3 minutes)
 (cd test && make -B)             # the same firmware on the RTL, golden model in lock-step (needs iverilog, cocotb)
 python3 test/mutate.py           # mutation testing: plant bugs in the RTL, the suite must fail (about 2 hours)
 ```
@@ -42,6 +42,7 @@ LYRE_SEED=7 LYRE_ROUNDS=20 COCOTB_TEST_FILTER=test_random make -B   # another se
 | `test_ethernet_transmit` | `fw/eth_tx.s`: frames and link pulses checked by a 10BASE-T receiver model |
 | `test_usb_device` | `fw/usb_*.s`: a low-speed USB host model enumerates the chip and polls key reports |
 | `test_swd` | `fw/swd.s`: the chip as a debugger on a Serial Wire Debug target model |
+| `test_jtag` | `fw/jtag.s`: the chip as a JTAG host on a TAP model that checks setup and hold of TMS and TDI |
 | `test_can_receiver` | `fw/can_rx.s` on three engines: frames from a CAN node model are acknowledged in their slot and handed to the host; a wrong CRC and six equal bits are not |
 | `test_two_line_receiver` | a two-line pulse receiver (`fw/two_line_rx.s`), written after the hardware freeze |
 | `test_corner_values_and_collisions` | compare operands, host and engine on the same clock (LATE, halt, a full FIFO), a step requested in reset: each once hid a planted bug |

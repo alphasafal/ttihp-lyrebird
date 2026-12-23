@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from lyre.isa import *
 import re
 from lyre.asm import assemble, link, min_period, unchecked
-from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon, BusPads, SwdTarget, CanSender
+from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon, BusPads, SwdTarget, CanSender, JtagTap
 from lyre import eth
 from lyre.usb import UsbPort, UsbHost, Stall, data as usb_data
 
@@ -568,6 +568,54 @@ def test_swd_wait_parity_and_silence():
     assert swd(b, 0, 0, 0x4, 0x12345678) == (7, None, 0)            # ... and the data of a write is not sent
     b.tick(400)
     assert not b.chip.u[0].late and b.chip.u[0].run
+
+def jtag(b, tms, tdi=()):
+    """Clock TMS bits (and TDI bits, 0 where none are given) out through fw/jtag.s, eight to a
+    command. Returns the TDO bits."""
+    tms, out = list(tms), []
+    tdi = list(tdi) + [0] * (len(tms) - len(tdi))
+    for i in range(0, len(tms), 8):
+        n = len(tms[i:i + 8])
+        b.push(0, n, *(sum(x << k for k, x in enumerate(bits[i:i + 8])) for bits in (tms, tdi)))
+        b.until(lambda: b.chip.peek(R_FSTAT) >> 8 & 31, 4000)
+        v = b.pop(0)
+        assert v & ((1 << 8 - n) - 1) == 0 and not b.pads.get(("uo", 0))       # nothing left over; TCK rests low
+        out += [v >> 8 - n + k & 1 for k in range(n)]
+    return out
+
+def jtag_scan(b, value, n, ir=False):
+    """From Run-Test/Idle and back: shift n bits through the instruction register or the
+    selected data register. Returns what came out."""
+    jtag(b, [1, 1, 0, 0] if ir else [1, 0, 0])
+    out = jtag(b, [0] * (n - 1) + [1], [value >> k & 1 for k in range(n)])
+    jtag(b, [1, 0])
+    return sum(x << k for k, x in enumerate(out))
+
+def test_jtag_host():
+    """fw/jtag.s against a TAP model that checks setup and hold of TMS and TDI: reset, IDCODE,
+    an instruction scan, a data register written and read back, BYPASS; TCK from clk/6 down."""
+    for period in (2, 3, 9):
+        tap = JtagTap(("uo", 0), ("uo", 1), ("uo", 2), ("ui", 4))
+        b = Bench(tap)
+        b.load(assemble(FW("jtag"))[0], eng=0)
+        setup(b, 0, 0, period, ins=(UI(4), 0, 0, 0), pins={0: 0, 1: 1, 2: 2})
+        jtag(b, [1] * 5 + [0])                                  # Test-Logic-Reset, then Run-Test/Idle
+        assert tap.state == "RTI"
+        assert jtag_scan(b, 0, 32) == 0x4BA00477                # reset selects IDCODE
+        assert jtag_scan(b, 0x8, 4, ir=True) == 0b0001 and tap.ir == 0x8
+        assert jtag_scan(b, 0xBEEF, 16) == 0 and tap.user == 0xBEEF
+        assert jtag_scan(b, 0x1234, 16) == 0xBEEF
+        assert jtag_scan(b, 0xF, 4, ir=True) == 0b0001
+        assert jtag_scan(b, 0xA5, 9) == 0xA5 << 1               # BYPASS: every bit comes out one clock later
+        gaps = [y - x for x, y in zip(tap.rises, tap.rises[1:])]
+        assert min(gaps) == 2 * (period + 1) == sorted(gaps)[len(gaps) // 2]         # TCK = clk / (2 * (PERIOD + 1))
+        assert not tap.errors and not b.chip.u[0].late and tap.state == "RTI"
+    tap = JtagTap(("uo", 0), ("uo", 1), ("uo", 2), ("ui", 4))   # the stated limit is real: at clk/4 TDO arrives a bit late
+    b = Bench(tap)
+    b.load(assemble(FW("jtag"))[0], eng=0)
+    setup(b, 0, 0, 1, ins=(UI(4), 0, 0, 0), pins={0: 0, 1: 1, 2: 2})
+    jtag(b, [1] * 5 + [0])
+    assert jtag_scan(b, 0, 32) != 0x4BA00477 and not tap.errors
 
 def can_bench(n=80, tbit=None, at=0.7):
     """fw/can_rx.s on engines 0 to 2 (one image, three entries), the bus on uio[3] as an

@@ -6,32 +6,13 @@ An entry for the [Jane Street Protocol Emulator ASIC Competition](https://blog.j
 built on the Tiny Tapeout IHP template (IHP 130 nm CMOS5L, 8x4 tiles).
 
 A lyrebird imitates any sound it hears. This chip imitates any wire protocol it is given:
-four small processors read pins, write pins and keep time, so UART, SPI, I2C and whatever
-comes next are short programs, loaded after fabrication.
+four small processors read pins, write pins and keep time, so UART, SPI, I2C, a USB keyboard
+and whatever comes next are programs, loaded after fabrication.
 
 **The idea.** Any instruction can be pinned to the engine's bit timer with `@`: it waits for
 the timer to reach zero, runs, and reloads it. Pinned instructions in a row therefore run
-exactly one bit period apart, and the code between them is free to branch and compute without
-moving an edge. A receiver re-phases the same timer from an input edge.
-
-Three things check whether a program keeps up: the assembler bounds the code between pinned
-instructions, a sticky LATE flag in the chip records a miss, and a proof shows the timer rule
-holds for every program. All three have the same limit, stated here because it matters: they
-cover a *chain* of pinned instructions. A blocking FIFO access or a `wait` ends the chain, so
-the first pinned instruction after one is not checked, and a receiver that waits for "an edge
-or the tick" gets a bit spacing that depends on the instructions after the wait
-(`docs/architecture.md`, "Deadlines").
-
-**Prior art.** The structure is that of the RP2040's PIO: four small sequencers sharing one
-program memory, FIFOs to a host, shared flags, a shift with a side action on a second pin.
-The timing mechanism is the *deadline instruction* of Ip and Edwards (2006), later used in the
-PRET processors, and close to XMOS timed ports and the Propeller's `waitcnt`. What this design
-adds is small: the deadline is a one-bit prefix on any instruction, a miss sets a flag, the
-assembler bounds each chain, and the rule is proved on the RTL. Unlike PIO, an engine has four
-registers, an ALU and a CRC step, so bit stuffing, CRCs and bus arbitration run on the chip.
-The price is code size: the same simple protocols take 2 to 5 times more words here than PIO
-instructions (UART transmit 8 against 4, WS2812 8 against 4, I2C controller 62 against about
-22 with help from the CPU), periods are whole clocks, and an engine has four pins each way.
+exactly one bit period apart, and the code between them is free to branch, compute and read
+memory without moving an edge. A receiver re-phases the same timer from an input edge.
 
 ```
         drv   0
@@ -45,7 +26,44 @@ bit:  @ sho   r0, lsb, 0      ; one data bit per tick
 ```
 
 That is a complete UART transmitter. On the golden model it is bit-exact from 200,000 clocks
-per bit down to 2; on the RTL it is tested at 115200 baud and at clk/16.
+per bit down to 2.
+
+Three things check whether a program keeps up: the assembler bounds the code between pinned
+instructions, a sticky LATE flag in the chip records a miss, and a proof shows the timer rule
+holds for every program. All three have the same limit, stated here because it matters: they
+cover a *chain* of pinned instructions. A blocking FIFO access or a `wait` ends the chain, so
+the first pinned instruction after one is not checked, and a receiver that waits for "an edge
+or the tick" gets a bit spacing that depends on the instructions after the wait (the
+assembler prints it; `docs/architecture.md`, "Deadlines").
+
+**What is built around it.**
+
+* **A memory per engine.** Each engine has 512 words of SRAM for its program and its data:
+  tables, packet buffers, variables, `call` and `ret`. The memory has one port, so a load or
+  store takes two clocks, and in the second one nothing executes but time still passes: data
+  access cannot move an edge either.
+* **Periods with a fraction.** A period is a whole number of clocks plus n/256. Low-speed USB
+  is 26.67 clocks per bit at 40 MHz, and every edge still lands within one clock of the
+  ideal grid.
+* **Engines as stages.** An engine can `take` the bytes the engine before it pushes, and all
+  four share eight flags. A protocol too big for one loop becomes a pipeline in which every
+  stage keeps its own time: the USB device is a receiver, a CRC checker, the device logic and
+  a transmitter.
+* **A host port that sees everything.** Over SPI the host loads programs, reads and writes
+  any engine's memory while it runs, single-steps an engine and reads its registers, timer
+  and pins.
+
+**Prior art.** The structure is that of the RP2040's PIO: four small sequencers, FIFOs to a
+host, shared flags, a shift with a side action on a second pin. The timing mechanism is the
+*deadline instruction* of Ip and Edwards (2006), later used in the PRET processors, and close
+to XMOS timed ports and the Propeller's `waitcnt`. What this design adds is small: the
+deadline is a one-bit prefix on any instruction, a miss sets a flag, the assembler bounds
+each chain, and the rule is proved on the RTL. Unlike PIO, an engine is a small computer
+(four registers, an ALU, a CRC step, its own memory, calls), so bit stuffing, CRCs, bus
+arbitration and a USB device's descriptors live on the chip. The price is code size: the
+same simple protocols take 2 to 5 times more words here than PIO instructions (UART transmit
+8 against 4, WS2812 8 against 4, I2C controller 62 against about 22 with help from the CPU),
+and an engine has four pins each way.
 
 Timing is measured on the wires, not assumed. Here is the I2C controller in Fast mode, every
 interval checked against the I2C specification's minimum by the test suite
@@ -53,82 +71,186 @@ interval checked against the I2C specification's minimum by the test suite
 
 ![I2C Fast-mode transfer with measured START hold, SCL low, SCL high and STOP setup](docs/img/i2c_fast_mode.svg)
 
-## Status (December 10, 2026)
+## Status (December 23, 2026)
 
-**The hardware in this repository passes the Tiny Tapeout flow, twice.**
-[Layout run 8](https://github.com/alphasafal/ttihp-lyrebird/actions/runs/48479864125) built commit
-`f0679d9` with the firmware and tests of that date. [Run 7](https://github.com/alphasafal/ttihp-lyrebird/actions/runs/48346770505)
-had built the same hardware a day earlier (`src/` and `info.yaml` have not changed since
-commit `0b7dd66`), and the two runs agree to the last hold buffer.
+**The hardware in this repository passes the Tiny Tapeout flow.** Layout run 13 built
+commit `5e549cc`, and nothing under `src/` or in `info.yaml` has changed since. Later runs
+are that same hardware built again, with the tests written in the meantime run on the
+netlist; [run 14](https://github.com/alphasafal/ttihp-lyrebird/actions/runs/51435318735) is
+the latest.
 
-| Check | Result (run 8, December 10) |
+| Check | Result (runs 13 and 14, December 23) |
 |---|---|
-| GDS | passed: 8x4 tiles, 48% utilisation, no setup or hold violation at any corner for the 33 MHz target; routing DRC, Magic DRC and LVS clean |
+| GDS | passed: 8x4 tiles, four SRAM macros and 24,655 cells; detailed routing ends with 0 violations; no setup or hold violation at any corner for the 40 MHz target; power grid connected with nothing shorted, LVS matches, no antenna violation left |
 | Precheck | passed |
-| Gate-level test on the hardened netlist | passed: 21 of 21 tests (18 that check pins; three need the golden model, which has nothing to compare with at gate level) |
-| 3D viewer | [published](https://alphasafal.github.io/ttihp-lyrebird/) |
+| Gate-level test on the hardened netlist | passed: the cocotb suite on the netlist, with the foundry's cell models and IHP's model of the memory. 27 tests in run 13; 29 in run 14 (SWD, the CAN receiver and four same-clock cases added). The JTAG test is newer than run 14 |
 
-It took eight runs: five failed (setup once, hold once, routing three times), an earlier
-revision passed as run 3, and runs 7 and 8 passed for this hardware. What each run showed, and how little margin the result has, is in
-`docs/verification.md`, "Layout runs". Three rounds of adversarial review found several dozen problems. Those fixed and those still
-open are listed in the same file and in `docs/ROADMAP.md`.
+This is the second version of the hardware. The first (128 words of flip-flop memory shared
+by the engines, 33 MHz) passed the flow on December 9 and 10 and is kept on the `v1` branch.
+The second took five layout runs: one did not route, three routed and were stopped by the
+flow's power grid check, and the fifth passed, as has the one repeat since. What each run showed is in
+`docs/verification.md`, "Layout runs".
 
-**Not yet on hardware**: no FPGA board and no silicon has run this design. See `docs/ROADMAP.md`.
+**Not yet on hardware**: no FPGA board and no silicon has run this design, and **the second
+version has not been reviewed by anyone but its author** (the first had three rounds of
+adversarial review). See `docs/ROADMAP.md`.
 
 | | |
 |---|---|
-| Engines | 4, running concurrently, 128 shared program words |
-| Protocols shipped | UART, SPI, I2C, 1-Wire, WS2812, PS/2 keyboard receive and a Manchester line code, with SPI and I2C in both roles: 12 programs, plus a CRC-16 and a pin-turnaround example; see the table below. All in simulation |
-| Written after the hardware was frozen | 11 more programs by a reviewer who was given the documents and not the authors' help (who the reviewers are: `docs/verification.md`, "AI usage"), on the golden model: low-speed USB bit layer (transmit, and receive with clock recovery, CRC16 check and ACK on chip), CAN transmit with arbitration, LIN with automatic baud rate, JTAG, DHT22, I2S, an 8-bit parallel bus; see `after_freeze/` |
-| Not done | No stretch goal is complete. A full USB device does not fit (128 words, 4-byte FIFOs); 10 Mbit/s Ethernet is out of reach at 33 MHz. Nothing has run on hardware. See "Limits" |
-| Four at once | four engines on four different programs: UART TX + UART RX + SPI controller + I2C controller in 100 of 128 words; WS2812 + 1-Wire + SPI target + PS/2 in 85 |
-| Tests | 21 RTL tests and 22 model tests pass; RTL and golden model compared on every clock (about 1.2 million per run); 171/171 coverage bins; of 54 planted bugs, 16 of them from a reviewer, 52 are caught and 2 have no effect a simulation can see; the timer rule proved for all programs; I2C wire timing checked against the specification; the engine translated to Hardcaml and proved to be the same circuit. What these do not cover is listed in `docs/verification.md` |
-| On an FPGA | builds for a Tang Nano 20K (45% of its logic, timing met at 27 MHz) with a guide for first demos; not yet run on a board |
-| Size | 16,600 cells, 3,273 flip-flops, 0.40 mm2 of cells (Yosys estimate) = 33% of the 8x4 tile; 48.2% utilisation after layout and hold repair (run 7) |
-| Speed | 33 MHz target, met at every corner after layout (run 7). The post-layout maximum is 47.5 MHz at the slow corner (1.08 V, 125 C) and 75 MHz at the typical corner (1.2 V, 25 C) |
+| Engines | 4, running concurrently, each with 512 words of SRAM for program and data |
+| Protocols shipped | UART, SPI, I2C, 1-Wire, WS2812, PS/2 keyboard receive, a Manchester line code, JTAG, Serial Wire Debug and CAN receive with acknowledge, with SPI and I2C in both roles; a low-speed USB keyboard; a 10BASE-T transmitter. 23 programs; see the table below. All in simulation |
+| Stretch goals | **Low-speed USB: a complete device** in simulation, enumerated by a host model. **10 Mbit Ethernet: transmit only.** Neither has met real hardware. See "Low-speed USB" and "10BASE-T" |
+| Written for the first version after its freeze | 11 more programs by a reviewer who was given the documents and not the authors' help, on the golden model: CAN transmit with arbitration, LIN with automatic baud rate, JTAG, DHT22, I2S, an 8-bit parallel bus and others; see `after_freeze/`. They run unchanged on this version |
+| Four at once | four engines on four different programs: UART TX + UART RX + SPI controller + I2C controller; WS2812 + 1-Wire + SPI target + PS/2 |
+| Tests | 36 firmware tests on the golden model against device models; 30 RTL tests with the golden model in lock-step on every clock (about 2.7 million clocks a run); 217 coverage bins; 88 bugs planted in the RTL (87 caught, none missed, one that simulation cannot show) and 32 in three programs (all caught); a proof of the timing rule for every program; a proof that the Hardcaml engine is the same circuit. Results and what they do not show: `docs/verification.md` |
+| On an FPGA | builds for a Tang Nano 20K: 44% of its logic, timing met at the board's 27 MHz and at 40.5 MHz from its PLL (27 clocks per USB bit), with a guide for first demos including the USB keyboard; not yet run on a board |
+| Size | 2,208 flip-flops; after layout 24,655 cells, 0.37 mm2 of standard cells and 0.18 mm2 of memory macros in a 1.21 mm2 core |
+| Speed | 40 MHz target, met at every corner after layout. The post-layout maximum is 51.5 MHz at the slow corner (1.08 V, 125 C) and 82 MHz at the typical corner (1.2 V, 25 C) |
 
 ## Protocols
 
 Every one of these is a program for the same four engines; none needed a hardware change.
-Each is tested against an independent model of the device on the other end of the wire, in
-simulation (golden model and RTL); none has been tried with a real device yet. Rates are for a
-33 MHz chip clock.
+Each is tested against a separate model of the device on the other end of the wire, in
+simulation (golden model and RTL); none has been tried with a real device yet. Rates are for
+a 40 MHz chip clock; the tests count in clocks.
 
 | Program | Role | Words | Tested |
 |---|---|---|---|
-| `fw/uart_tx.s` | UART transmitter, 8N1 | 8 | every bit exact to the clock, from 200,000 clocks per bit (165 baud at 33 MHz) to 2 (clk/2) |
-| `fw/uart_rx.s` | UART receiver, 8N1 | 16 | samples mid-bit; framing errors dropped; an overrun drops the byte and sets flag 7. Takes a sender 2% fast or slow from 16 clocks per bit (2 Mbaud), 1.5% fast at 8 (4.1 Mbaud), back to back; from 5 clocks per bit with an idle bit between frames |
-| `fw/spi_cpha0.s`, `fw/spi_cpha1.s` | SPI controller, modes 0-3 | 14, 12 | SCK up to clk/4. For reads the path SCK pad, peripheral, MISO pad must take less than PERIOD clocks in modes 0 and 2 (30 ns at clk/4, 60 ns at clk/6) and PERIOD - 1 in modes 1 and 3 |
-| `fw/spi_target.s` | SPI target (peripheral), mode 0 | 20 | SCK half period down to 8 clocks (2 MHz); MISO changes only while SCK is low |
-| `fw/i2c_ctrl.s` | I2C controller | 62 | Standard mode (98 kHz) and Fast mode (359 kHz) with every START, STOP, SCL low and SCL high interval measured against the specification minimums, also with clock stretching; repeated start, NAK |
-| `fw/i2c_target.s` | I2C target (peripheral), 7-bit address | 55 | ignores other addresses; sees START and STOP in both directions; NAKs a byte when its FIFO is full; to 400 kHz |
+| `fw/uart_tx.s` | UART transmitter, 8N1 | 8 | every bit exact to the clock, from 200,000 clocks per bit (200 baud) to 2 (clk/2) |
+| `fw/uart_rx.s` | UART receiver, 8N1 | 16 | samples mid-bit; framing errors dropped; an overrun drops the byte and sets flag 7. Takes a sender 2% fast or slow from 16 clocks per bit (2.5 Mbaud), 1.5% fast at 8 (5 Mbaud), back to back; from 5 clocks per bit with an idle bit between frames |
+| `fw/spi_cpha0.s`, `fw/spi_cpha1.s` | SPI controller, modes 0-3 | 14, 12 | SCK up to clk/4. For reads the path SCK pad, peripheral, MISO pad must take less than PERIOD clocks in modes 0 and 2 (25 ns at clk/4, 50 ns at clk/6) and PERIOD - 1 in modes 1 and 3 |
+| `fw/spi_target.s` | SPI target (peripheral), mode 0 | 20 | SCK half period down to 8 clocks (2.5 MHz); MISO changes only while SCK is low |
+| `fw/i2c_ctrl.s` | I2C controller | 62 | Standard mode (99 kHz) and Fast mode (357 kHz) with every START, STOP, SCL low and SCL high interval measured against the specification minimums, also with clock stretching; repeated start, NAK |
+| `fw/i2c_target.s` | I2C target (peripheral), 7-bit address | 55 | ignores other addresses; sees START and STOP in both directions; NAKs a byte when its FIFO is full; SCL half period down to 8 clocks |
 | `fw/onewire.s` | 1-Wire controller | 34 | reset/presence, write and read slots, empty bus |
-| `fw/ws2812.s` | WS2812 / NeoPixel LED driver | 8 | pulse widths decoded, every bit exactly 3 ticks; PERIOD 13 (0.42 / 0.85 us high) fits the original WS2812B; newer parts such as the WS2812B-V5 want a 0 pulse under 0.38 us and a reset pause over 280 us, e.g. PERIOD 10 (0.33 / 0.67 us); check the part's datasheet |
+| `fw/ws2812.s` | WS2812 / NeoPixel LED driver | 8 | pulse widths decoded, every bit exactly 3 ticks; PERIOD 16 (0.43 / 0.85 us high) fits the original WS2812B; newer parts such as the WS2812B-V5 want a 0 pulse under 0.38 us and a reset pause over 280 us, e.g. PERIOD 12 (0.33 / 0.65 us); check the part's datasheet |
 | `fw/ps2_rx.s` | PS/2 keyboard receiver (device to host only) | 23 | parity and framing errors dropped |
 | `fw/manchester_tx.s` | Manchester (IEEE 802.3) transmitter | 10 | every edge on the half-bit grid |
 | `fw/manchester_rx.s` | Manchester receiver with clock recovery in firmware | 34 | transmitter bit period 10% shorter to 30% longer than nominal |
+| `fw/usb_rx.s`, `fw/usb_crc.s`, `fw/usb_dev.s`, `fw/usb_tx.s` | **low-speed USB device** (a HID keyboard), one program per engine | 73, 21, 487, 63 | see below |
+| `fw/eth_tx.s` | **10BASE-T transmitter** on two engines | 129 | see below |
+| `fw/swd.s` | Serial Wire Debug host (the debugger's side of ARM's two-wire protocol) | 128 | line reset and the JTAG-to-SWD sequence, reads and writes with turnaround and parity, against a debug-port model that checks every bit it is sent: DPIDR, power-up, a posted read through the access port, WAIT, FAULT, wrong parity, an empty line. SWCLK at 2 MHz with PERIOD 9 |
+| `fw/jtag.s` | JTAG host: TMS and TDI out, TDO in, up to eight bits per command | 12 | against a TAP model that checks setup and hold of TMS and TDI: reset, IDCODE, an instruction scan, a data register written and read back, BYPASS. TCK up to clk/6 (6.7 MHz); at clk/4 TDO arrives a bit late, and the test shows that too |
+| `fw/can_rx.s` | **CAN receiver that acknowledges**, on three engines running one image | 192 | see below |
+| `fw/two_line_rx.s` | a two-line pulse receiver (one line pulses for a 0, the other for a 1) | 8 | all 256 byte values with pulses and gaps of random length, 6 to 30 clocks |
 | `fw/crc16.s` | CRC-16/USB with the `lfsr` instruction | 17 | check value 0xB4C8 |
 | `fw/turnaround.s` | bidirectional pin drive / release | 17 | read-back after each change |
 
+### Low-speed USB
+
+The four engines together are a USB device. Engine 0 follows the bus: it recovers the bit
+clock from the edges, undoes NRZI and bit stuffing and passes on bytes. Engine 3 checks the
+CRC16 of every packet from the bits engine 0 publishes on two flags. Engine 1 is the device:
+address and endpoint matching with CRC5, the control transfers of enumeration, the HID
+requests, DATA0/DATA1 toggling, an interrupt endpoint that sends the 8-byte reports the host
+port delivers. Engine 2 transmits: SYNC, stuffing, CRC16, end of packet, both lines switching
+on the same clock.
+
+A host model (`tools/lyre/usb.py`, written against the USB 2.0 specification, sharing no code
+with the firmware) enumerates it: bus reset, device descriptor, SET_ADDRESS, the
+configuration, HID and string descriptors, SET_CONFIGURATION, then key reports. It checks
+that every answer starts 2 to 7.5 bit times after the host's packet, is well formed and sits
+on the bit grid. Also tested: a host 1.5% off frequency with 2 clocks (50 ns) of jitter on
+every edge, a lost ACK (the report is repeated with the same toggle), corrupted packets
+(ignored), packets for other devices (ignored), an unknown request (STALL), a bus reset in
+mid-session. The enumeration and the key reports also run on the RTL, in lock-step with the
+golden model.
+
+One transaction as the simulation saw it, the host asking for a key report
+(`tools/wave_usb.py` draws it):
+
+![A USB transaction: the host's IN packet, the chip's DATA0 answer 2.3 bit times later, the host's ACK](docs/img/usb_key_report.svg)
+
+What this is not: it has not met a real host. The receiver's tolerance is known only for the
+jitter the model generates, the full-speed and high-speed parts of the specification do not
+apply, suspend and remote wake-up are not implemented, and the pins need the usual 1.5 kOhm
+pull-up on D- and 3.3 V signalling outside the chip.
+
+### 10BASE-T
+
+`fw/eth_tx.s` sends Ethernet frames: one engine reads the frame from its memory and feeds
+bytes, the next puts them on the pair as Manchester code at 10 Mbit/s (a half bit every two
+clocks), with preamble, start byte, the end-of-frame pulse, the gap between frames and a
+link pulse every 16 ms. A receiver model (`EthMon`) checks every half bit, the frame check
+sequence and the pulse timing, for frames of 64 to 718 bytes, one of them a UDP packet. A
+frame can be at most 766 bytes (what is left of the engine's 512 words), not the full 1,518.
+
+What this is not: there is no receiver. At 40 MHz a bit is four clocks, which leaves no room
+to tell a mid-bit edge from an edge between bits when the sender's clock differs, so receive
+would need a faster clock than this design closes timing at. The output needs a 10BASE-T
+transformer and resistors, and a 40 MHz oscillator within 100 ppm.
+
+### CAN
+
+`fw/can_rx.s` receives classic CAN and acknowledges it. One image runs on three engines from
+three entry points. The first follows the bus: it takes its bit clock from the start of
+frame, moves it on every edge towards dominant, samples each bit, removes the stuff bits and
+publishes the rest on two flags. The second runs the CRC-15 on those bits. The third puts
+the frame together in its memory (11-bit and 29-bit identifiers, remote frames), and if the
+CRC is right it drives the acknowledge slot and then hands the whole frame to the host.
+Frames with a wrong CRC, a dominant bit after the CRC or six equal bits are not acknowledged
+and are counted in two memory words the host can read. The bit rate is two words of the
+image, written by the host, so the same image serves 125 kbit/s to 1 Mbit/s.
+
+One frame as the simulation saw it (`tools/wave_can.py` draws it):
+
+![A CAN frame: the bus, the receiver's sample points with two stuff bits removed, and the chip's acknowledge in its slot](docs/img/can_frame.svg)
+
+A node model that builds its own frames and checks the bus (`CanSender`) sends 40 frames back
+to back at 500 kbit/s: each is acknowledged in its slot to the clock, and the chip pulls the
+line at no other time. Also tested: senders whose bits are 2% shorter or 3% longer than the
+receiver expects (2.5% and 3.5% fail), 125 and 250 kbit/s, 1 Mbit/s with senders 1% off, a
+stuff bit after the CRC, glitches on an idle bus, and a host that
+stops reading (frames that cannot be stored are not acknowledged, and nothing is torn).
+Twenty deliberately broken versions of the program each fail a test (`test/break_fw.py`, which
+does the same to the JTAG and SWD programs; the first tries found three places where a
+dropped byte went unnoticed, and the test was extended). A short run is also on the RTL in lock-step.
+
+With the fourth engine running the UART transmitter, fed by `take` instead of by the host,
+the chip is a CAN-to-serial monitor: frames in at 500 kbit/s, records out at 1 Mbaud, and the
+host does nothing after loading the programs (`test_can_to_uart_gateway_without_a_host`).
+
+What this is not: a complete node. It sends no error or overload frames; a frame is handed
+to the host once it is acknowledged, so one that its sender repeats because of an error in
+the last seven bits arrives twice; and the transmitter
+(`after_freeze/can_tx.s`: stuffing, CRC, arbitration, acknowledge check, written for the
+first version) has not been joined with it; together the receiver would acknowledge the
+chip's own frames. It has met no transceiver and no other controller.
+
+### The competition's list
+
+| Named on the competition page | Here | How far |
+|---|---|---|
+| UART, SPI, I2C (required) | `fw/uart_*.s`, `fw/spi_*.s`, `fw/i2c_*.s` | both directions; SPI and I2C in both roles |
+| Low-speed USB (stretch) | `fw/usb_*.s` | a complete device, enumerated by a host model |
+| 10 Mbit Ethernet (stretch) | `fw/eth_tx.s` | transmit only |
+| JTAG | `fw/jtag.s` | the host's side: TMS and TDI out, TDO in; walking the TAP states is left to the host computer |
+| SWD | `fw/swd.s` | the debugger's side, against a debug-port model |
+| PS/2 | `fw/ps2_rx.s` | keyboard to host only |
+| CAN | `fw/can_rx.s`, `after_freeze/can_tx.s` | receive with acknowledge; transmit with arbitration; not joined into one node |
+
+All of it in simulation, against models written by the same author as the firmware.
+
 ## Limits
 
-* **Program memory**: 128 words shared by four engines, no call and return, no data memory.
-* **Host path**: FIFOs are 4 bytes deep; the host port moves at most one byte per 128 clocks,
-  has no interrupt and no overflow flag. A byte written to a full FIFO is dropped silently,
-  and a receiver whose FIFO is full stalls. Streams longer than 4 bytes need a host that keeps
-  pace exactly.
+* **Memory**: 512 words per engine for program and data, one level of `call`. The USB device
+  logic fills 487 of its 512 words.
+* **Host path**: FIFOs are 16 bytes deep; the host port moves at most one byte per 128
+  clocks and has no interrupt. A byte that does not fit is lost and sets a bit the host can
+  read. A host access to an engine's memory takes two clocks from that engine.
 * **Pins**: four inputs and four outputs per engine; an 8-bit bus takes three engines.
-* **Rates**: periods are whole clocks (2 Mbaud is 3% off at 33 MHz). Outputs toggle at up to
-  clk/2; anything read back is limited to about clk/6. Inputs pass a two-clock synchroniser
-  and edges are seen only while an engine waits for them.
-* **Receivers**: the UART receiver is tested with a sender that is off frequency (figures
-  in the protocol table). The other receivers (SPI target, I2C target, PS/2, 1-Wire) are tested with ideal
-  senders only.
-* **Stretch goals**: low-speed USB works at the bit layer on the model (above); a device that
-  enumerates does not fit. 10BASE-T cannot be generated or received.
+* **Rates**: outputs toggle at up to clk/2; anything read back is limited to about clk/6.
+  Inputs pass a two-clock synchroniser and edges are seen only while an engine waits for
+  them.
+* **Receivers**: the UART, USB and CAN receivers are tested with a sender that is off
+  frequency (figures above). The other receivers (SPI target, I2C target, PS/2, 1-Wire) are
+  tested with ideal senders only.
 * **Evidence**: everything here is simulation. The device models were written by the same
-  author as the firmware; an independent check found protocol errors they miss
-  (`docs/ROADMAP.md`).
+  author as the firmware; an independent check of the first version found protocol errors
+  they miss (`docs/verification.md`).
+* **The memories** are IHP's SRAM macros. Tiny Tapeout's own example for them says they are
+  not yet proven in silicon on this process; an entry without them (the first version of
+  this design, 128 words of flip-flops) is kept on the `v1` branch.
 
 ## How it was built
 
@@ -141,10 +263,12 @@ and how the result was reviewed, is in `docs/verification.md`, "AI usage".
 pip install -r test/requirements.txt          # cocotb, pytest
 sudo apt-get install iverilog                 # RTL simulator
 
-python3 test/test_model.py                    # firmware on the golden model, under a minute
-cd test && make -B && cd ..                   # RTL in lock-step with the golden model, ~2 min
-python3 test/mutate.py                        # mutation testing, ~25 min
-sh formal/run.sh                              # proofs (needs yosys, yosys-smtbmc, z3), ~20 min
+python3 test/test_model.py                    # firmware on the golden model, about 6 minutes
+cd test && make -B && cd ..                   # RTL in lock-step with the golden model, ~13 min
+python3 test/break_fw.py                      # 32 broken versions of three programs must fail, 3 min
+python3 test/mutate.py                        # mutation testing of the RTL, about 2 hours on one core
+sh formal/run.sh                              # proofs (needs yosys, yosys-smtbmc, z3), about an hour
+sh formal/equiv.sh                            # the Hardcaml engine equals the Verilog one, 2 minutes
 python3 tools/lyre-as fw/i2c_ctrl.s           # assemble: listing and deadline report
 sh syn/run.sh <sg13cmos5l typ .lib> 7 4       # area estimate (needs yosys and the IHP PDK)
 ```
@@ -155,18 +279,19 @@ sh syn/run.sh <sg13cmos5l typ .lib> 7 4       # area estimate (needs yosys and t
 |---|---|
 | `docs/architecture.md` | the design, the host port, the register map, known limits |
 | `docs/isa.md` | instruction set and assembler reference |
-| `docs/verification.md` | how it is verified, results, what is not verified, AI usage |
-| `hardcaml/` | the engine written again in Hardcaml, with a proof that it is the same circuit |
-| `fpga/` | Lyrebird on a Tang Nano 20K FPGA board: wrapper, pins, build, first demos |
+| `docs/verification.md` | how it is verified, results, layout runs, what is not verified, AI usage |
 | `docs/ROADMAP.md` | open problems and what is left to do |
-| `after_freeze/` | protocols written after the hardware freeze, from the documents alone |
-| `src/` | RTL (about 650 lines of Verilog) |
-| `tools/lyre/` | assembler with deadline analysis, golden model, device models |
+| `src/` | RTL (about 800 lines of Verilog), layout configuration, the macro abstract |
+| `tools/lyre/` | assembler with deadline analysis, golden model, device models (UART, SPI, I2C, USB host, Ethernet receiver, ...) |
 | `fw/` | protocol firmware |
 | `test/` | cocotb tests, model-only tests, mutation testing |
 | `formal/` | proofs |
-| `host/lyrebird.py` | MicroPython driver for the Tiny Tapeout demo board (not yet tried on hardware) |
+| `hardcaml/` | the engine written again in Hardcaml, with a proof that it is the same circuit |
+| `after_freeze/` | protocols written for the first version after its hardware was frozen, from the documents alone |
+| `fpga/` | Lyrebird on a Tang Nano 20K FPGA board: wrapper, pins, build, first demos |
+| `host/lyrebird.py` | MicroPython driver for the Tiny Tapeout demo board: load, run, FIFOs, the USB keyboard, the CAN receiver (not yet tried on hardware) |
 | `syn/` | synthesis script for the area estimate |
+| `librelane_plugin_*.py`, `odb_stripes.py`, `tools/sram_lef.py` | steps added to the layout flow for the SRAM macros |
 
 ## Pins
 
@@ -178,7 +303,8 @@ sh syn/run.sh <sg13cmos5l typ .lib> 7 4       # area estimate (needs yosys and t
 | `uio[0]`-`uio[7]` | bidirectional, any engine; push-pull or open-drain |
 
 By convention the examples use the Tiny Tapeout pinouts: UART RX on `ui[3]`, TX on `uo[4]`;
-SPI on `uio[0..3]` (CS, MOSI, MISO, SCK); I2C on `uio[6]` (SCL) and `uio[7]` (SDA).
+SPI on `uio[0..3]` (CS, MOSI, MISO, SCK); I2C on `uio[6]` (SCL) and `uio[7]` (SDA); USB D- on
+`uio[0]` and D+ on `uio[1]`.
 
 ## What is Tiny Tapeout?
 
@@ -187,4 +313,6 @@ analog designs manufactured on a real chip. To learn more, visit https://tinytap
 
 ## License
 
-Apache-2.0, see `LICENSE`.
+Apache-2.0, see `LICENSE`. `librelane_plugin_sram_pdn.py`, `odb_stripes.py` and
+`src/pdn_cfg.tcl` come from Tiny Tapeout's SRAM example (Apache-2.0, with Ken Pettit's work
+credited there); `src/macro/` is from the IHP Open PDK (Apache-2.0).

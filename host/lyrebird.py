@@ -171,6 +171,46 @@ class Lyrebird:
         two reports leaves when the PC next polls the keyboard, every 10 ms."""
         s.send(1, bytes([modifiers, 0, code, 0, 0, 0, 0, 0]) + bytes(8))
 
+    def can_receiver(s, image, bitrate=500_000, sample=0.7, rx=11, tx=11):
+        """Receive classic CAN and acknowledge it: fw/can_rx.s (its word list) on engines 0, 1
+        and 2. rx is where the bus is read (an input source: 0-7 ui_in, 8-15 uio) and tx the
+        output pin that pulls it low (0-7 uo_out, 8-15 uio). With rx == tx that pin is the bus
+        itself, open drain with a pull-up; with a transceiver, tx is its TXD and rx its RXD.
+        The clock has to be a whole number of clocks per bit; 1 Mbit/s at 40 MHz needs
+        sample=0.6."""
+        n = round(s.clock_hz / bitrate)
+        at = round(sample * n)
+        assert n - at >= 14, "too few clocks after the sample point for the acknowledge"
+        s.reset()
+        s.load(image)                                             # the same image in every engine
+        s.mem_wr(0, 3, at - 3)                                    # where in the bit to sample
+        s.mem_wr(2, 4, n - at - 14)                               # when the acknowledge starts
+        s.engine(2, entry=2, period=n - 1, ins=(24, 25, 26, 28), od=int(rx == tx), oinit=1, pins={tx: 0})
+        s.engine(1, entry=1, ins=(24, 25, 26, 0))                 # flags 0, 1, 2 (and 4 above)
+        s.engine(0, entry=0, period=n - 3, ins=(rx, 0, 26, 0))
+
+    def can_read(s, timeout_ms=1000):
+        """The next frame the receiver has stored, as (identifier, data, 29-bit identifier,
+        remote frame), or None if none came in time. A record is read several bytes to a host
+        frame. Every frame returned here was acknowledged on the bus."""
+        got, need, t0 = [], 5, time.ticks_ms()
+        while len(got) < need:
+            new = [w & 255 for w in s._frame(0x01, 2 << 4 | FIFO, n=need - len(got)) if w >> 15]
+            got += new
+            if len(got) >= 5:
+                need = 5 + (0 if got[0] & 0x40 else min(got[0] & 15, 8))
+            if new:
+                t0 = time.ticks_ms()
+            elif time.ticks_diff(time.ticks_ms(), t0) >= timeout_ms:
+                assert not got, "the receiver stopped in the middle of a record"
+                return None
+        return int.from_bytes(bytes(got[1:5]), "big"), bytes(got[5:]), bool(got[0] & 0x80), bool(got[0] & 0x40)
+
+    def can_dropped(s):
+        """Frames seen on the bus and not acknowledged: (wrong CRC or a dominant bit after it,
+        broken off by six equal bits or a start bit that did not last). 16-bit counters."""
+        return tuple(s.mem_rd(2, 5, 2))
+
     def status(s, e):
         c = s.rd(e << 4 | CTRL)
         return {"run": c & 1, "late": c >> 4 & 1, "carry": c >> 5 & 1, "pc": c >> 7, "link": s.rd(e << 4 | LINK),

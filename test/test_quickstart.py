@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from lyre.isa import *
 from lyre.asm import assemble
-from lyre.models import Bench, BusPads, UartMon, Ws2812Mon, I2cTarget, I2cTiming
+from lyre.models import Bench, BusPads, UartMon, Ws2812Mon, I2cTarget, I2cTiming, CanSender
 from lyre.usb import UsbPort, UsbHost
 
 CLK = 27_000_000
@@ -155,6 +155,26 @@ def main():
     assert not port.errors and not b.pads.clash and max(pk.grid for pk in port.packets) <= 1.0
     assert not any(ly.status(e)["late"] for e in range(4)) and ly.overflow(1) == (False, False)
     print("demo 4: enumerated as a USB keyboard at 40.5 MHz; a key press and its release reached the host")
+
+    # 5. The driver's CAN functions have no demo in the README (a demo would need a transceiver
+    #    and a second node), so they are called here, against the sending node of the test suite.
+    clk = 40_000_000
+    node = CanSender(("uio", 3), clk / 250_000)
+    b = Bench(node)
+    host = Host(b, clk=clk)
+    host.tick(200)
+    ly = driver(host).Lyrebird(clock_hz=clk, fpga=True)
+    ly.can_receiver(assemble((ROOT / "fw" / "can_rx.s").read_text())[0], bitrate=250_000)
+    host.tick(13 * 160)                                         # the bus has been free for 11 bits
+    node.send(0x123, b"\x11\x22")
+    node.send(0x1ABCDEF0, bytes(range(8)), ext=True)
+    node.send(0x101, b"\x02", bad_crc=True)
+    node.send(0x321, rtr=True, dlc=2)
+    got = [ly.can_read(timeout_ms=5) for _ in range(4)]
+    assert got == [(0x123, b"\x11\x22", False, False), (0x1ABCDEF0, bytes(range(8)), True, False), (0x321, b"", False, True), None], got
+    assert [f["acked"] for f in node.frames] == [True, True, False, True] and not node.errors
+    assert ly.can_dropped() == (1, 0) and not any(ly.status(e)["late"] for e in range(3))
+    print("driver: CAN at 250 kbit/s received and acknowledged through can_receiver() and can_read()")
 
 
 if __name__ == "__main__":

@@ -708,6 +708,106 @@ class I2cTiming:
         s.pscl, s.psda, s.t = scl, sda, s.t + 1
 
 
+class CanSender:
+    """A CAN node that sends frames and looks for the acknowledgement.
+
+    It builds each frame itself (fields, CRC-15, bit stuffing) and drives it at `tbit` clocks
+    per bit, which can be any real number, so a sender whose clock is off is one whose `tbit`
+    is not the receiver's. It samples the bus once per bit, at `sample` of the bit. For every
+    frame it records whether the acknowledge slot was dominant and on which clocks, counted
+    from the start of that slot, the chip pulled the line low. `errors` lists what must never
+    happen: a level on the bus that is not the one this node sends (outside the acknowledge
+    slot), and the chip pulling the line while no frame is on the bus."""
+    def __init__(s, pin, tbit, sample=0.75):
+        s.pin, s.tbit, s.sample = pin, tbit, sample
+        s.queue, s.done, s.errors, s.cur = [], [], [], None
+
+    @staticmethod
+    def fields(ident, data=b"", ext=False, rtr=False, dlc=None):
+        """The bits of a frame from the start bit to the end of the data."""
+        word = lambda v, n: [v >> i & 1 for i in range(n - 1, -1, -1)]
+        if ext:
+            head = [0] + word(ident >> 18, 11) + [1, 1] + word(ident & 0x3FFFF, 18) + [int(rtr), 0, 0]
+        else:
+            head = [0] + word(ident, 11) + [int(rtr), 0, 0]
+        return head + word(len(data) if dlc is None else dlc, 4) + [x for v in (b"" if rtr else data) for x in word(v, 8)]
+
+    @staticmethod
+    def crc(bits):
+        c = 0
+        for x in bits:
+            c = (c << 1 ^ (0x4599 if (c >> 14 ^ x) & 1 else 0)) & 0x7FFF
+        return c
+
+    @staticmethod
+    def stuffed(bits):
+        out = []
+        for x in bits:
+            out.append(x)
+            if out[-5:] in ([0] * 5, [1] * 5):
+                out.append(1 - x)
+        return out
+
+    def send(s, ident, data=b"", ext=False, rtr=False, dlc=None, bad_crc=False, stuff_error=None,
+             form_error=False, gap=0):
+        """Queue a frame. bad_crc: one CRC bit is wrong. stuff_error: stuff bit number
+        `stuff_error` (0 = the first, -1 = the last) is sent with the wrong level, a sixth
+        equal bit, and the frame stops there. form_error: the bit after the CRC is dominant.
+        gap: bits of idle bus after the three bits of intermission."""
+        body = s.fields(ident, data, ext, rtr, dlc)
+        c = s.crc(body) ^ (0x10 if bad_crc else 0)
+        wire = s.stuffed(body + [c >> i & 1 for i in range(14, -1, -1)])
+        n = len(wire)
+        if stuff_error is not None:
+            k = [i for i in range(5, n) if wire[i - 5:i] in ([0] * 5, [1] * 5)][stuff_error]
+            wire, n, gap = wire[:k] + [wire[k - 1]], None, max(gap, 12)
+        else:                                       # CRC delimiter, ACK slot and its delimiter, end of frame, intermission
+            wire = wire + [0 if form_error else 1] + [1] * 12
+        s.queue.append(dict(ident=ident, data=bytes(data), ext=ext, rtr=rtr, wire=wire + [1] * gap, n=n,
+                            acked=None, pulls=[]))
+
+    def glitch(s, clocks, gap=2):
+        """Queue a dominant pulse of that many clocks on an idle bus, then `gap` idle bits."""
+        s.queue.append(dict(wire=[0] * clocks + [1] * round(gap * s.tbit), n=None, acked=None, pulls=[], tbit=1))
+
+    @property
+    def frames(s):
+        """The frames sent so far (not the glitches)."""
+        return [f for f in s.done if "ident" in f]
+
+    @property
+    def busy(s):
+        return bool(s.queue or s.cur)
+
+    def step(s, p):
+        low = p.driven(s.pin) and not p.out(s.pin)          # the chip is pulling the line
+        if s.cur is None:
+            if low:
+                s.errors.append((p.cycle, "the chip pulls the line with no frame on the bus"))
+            if not s.queue:
+                return
+            s.cur, s.t, s.k = s.queue.pop(0), 0, -1
+        f = s.cur
+        tbit = f.get("tbit", s.tbit)
+        k = int(s.t / tbit)
+        if k >= len(f["wire"]):
+            s.done.append(f)
+            s.cur = None
+            p.put(s.pin, 1)
+            return s.step(p) if s.queue else None           # the next frame starts on this clock
+        if k != s.k:
+            s.k, s.at = k, int((k + s.sample) * tbit)
+            p.put(s.pin, f["wire"][k])
+        if low:
+            f["pulls"].append(s.t - ((f["n"] or 0) + 1) * tbit)
+        if s.t == s.at and "ident" in f:
+            if k == (f["n"] or -9) + 1:
+                f["acked"] = not p.get(s.pin)
+            elif p.get(s.pin) != f["wire"][k]:
+                s.errors.append((p.cycle, f"bit {k} of frame {len(s.done)}: the bus is not what was sent"))
+        s.t += 1
+
+
 class Bench:
     """Golden model + external models, for developing firmware without an RTL simulator."""
     def __init__(s, *models, pads=None):

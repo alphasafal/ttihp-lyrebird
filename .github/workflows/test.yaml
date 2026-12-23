@@ -28,6 +28,9 @@ jobs:
           python3 test/test_model.py
           python3 test/test_quickstart.py
 
+      - name: Broken firmware has to fail its tests
+        run: python3 test/break_fw.py
+
       - name: Protocols written after the hardware freeze (golden model)
         run: python3 after_freeze/check.py
 

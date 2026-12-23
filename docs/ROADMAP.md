@@ -20,11 +20,13 @@ In the order they matter.
 3. **A person from outside writes one protocol** from the documents, and the time it took is
    recorded. `after_freeze/` was written by a reviewer of the kind described under "AI
    usage" in `docs/verification.md`.
-4. **Protocols**: CAN receive with acknowledge (transmit with arbitration exists in
-   `after_freeze/`); PS/2 host-to-device; 1-Wire search; Ethernet frames longer than one
-   engine's memory, with a second engine's memory behind the first.
+4. **Protocols**: one CAN node out of the two halves that exist (the receiver of
+   `fw/can_rx.s` acknowledges; the transmitter with arbitration is a first-version program
+   in `after_freeze/`; together the receiver would acknowledge the chip's own frames, and
+   neither sends error frames); PS/2 host-to-device; 1-Wire search; Ethernet frames longer
+   than one engine's memory, with a second engine's memory behind the first.
 5. **Receivers against real senders**: rate error and jitter for the SPI target, I2C target,
-   PS/2 and 1-Wire, as now done for the UART and USB; a tolerance table per protocol.
+   PS/2 and 1-Wire, as now done for the UART, USB and CAN; a tolerance table per protocol.
 6. **Firmware**: I2C controller bus-stuck detection and a stretch timeout; PS/2
    resynchronisation; USB suspend.
 7. **The assembler's deadline check per section** of a program that changes its PERIOD

@@ -6,6 +6,7 @@ Three entry points. See `docs/verification.md` for what each layer is for.
 # from the repository root
 python3 test/test_model.py       # firmware on the golden model against device models (Python only)
 python3 test/test_quickstart.py  # the code blocks of fpga/README.md, host driver against the model
+python3 test/break_fw.py         # 20 broken versions of fw/can_rx.s: each has to fail a test (4 minutes)
 (cd test && make -B)             # the same firmware on the RTL, golden model in lock-step (needs iverilog, cocotb)
 python3 test/mutate.py           # mutation testing: plant bugs in the RTL, the suite must fail (about 2 hours)
 ```
@@ -23,7 +24,7 @@ LYRE_SEED=7 LYRE_ROUNDS=20 COCOTB_TEST_FILTER=test_random make -B   # another se
 | Test | Checks |
 |---|---|
 | `test_host_port` | ID, register and memory read-back for all four engines, also while they run |
-| `test_host_port_corner_cases` | a single step falling due during a memory read-back; FIFO reads abandoned part-way |
+| `test_host_port_corner_cases` | a single step falling due during a memory read-back, also on the exact clock of the access and the clock after (the step is seen on a pin); FIFO reads abandoned part-way |
 | `test_uart` | TX and RX at 115200 baud and at clk/16, exact bit timing, framing error, back-to-back frames, a sender 2% off frequency, overrun |
 | `test_spi` | SPI controller, modes 0-3, against an SPI peripheral model |
 | `test_i2c` | write, repeated start, read, NAK, clock stretching, absent device; every interval on the wires within the Fast-mode minimums at 40 MHz |
@@ -31,16 +32,17 @@ LYRE_SEED=7 LYRE_ROUNDS=20 COCOTB_TEST_FILTER=test_random make -B   # another se
 | `test_four_more_protocols` | WS2812 + 1-Wire + SPI target + PS/2 on four engines concurrently; SPI target MISO stable while SCK is high |
 | `test_i2c_target` | the chip as an I2C peripheral for an independent controller model; NAK when its FIFO is full, and recovery; STOP and repeated START while it transmits |
 | `test_manchester_clock_recovery` | Manchester out, and in from a transmitter 7% off frequency |
-| `test_deadline_monitor_and_debug` | LATE flag against the assembler's bound; single step; halt |
+| `test_deadline_monitor_and_debug` | LATE flag against the assembler's bound; single step, also through loads and stores; halt |
 | `test_pin_turnaround` | one bidirectional pin driven, released and driven again |
-| `test_host_races` | host and engines touching FIFOs, flags and PERIOD on the same clock |
+| `test_host_races` | host and engines touching FIFOs, flags and PERIOD on the same clock; a host write into a full FIFO on the clock the engine takes a byte out |
 | `test_memory_calls_and_pages` | loads and stores, tables, call and return, a computed jump, both pages, broadcast loads, host reads while the engine runs, and what a host access costs the engine, measured |
 | `test_fractional_period` | the average period and every single period with a fraction |
-| `test_fifo_depth_and_overflow` | 16 bytes each way, the two overflow bits and how they are cleared |
+| `test_fifo_depth_and_overflow` | 16 bytes each way, the two overflow bits and how they are cleared, also on the clock a byte is dropped |
 | `test_engine_to_engine_bytes` | `take` round the ring of engines; a slow stage; the host and the next engine reading the same byte on the same clock |
 | `test_ethernet_transmit` | `fw/eth_tx.s`: frames and link pulses checked by a 10BASE-T receiver model |
 | `test_usb_device` | `fw/usb_*.s`: a low-speed USB host model enumerates the chip and polls key reports |
 | `test_swd` | `fw/swd.s`: the chip as a debugger on a Serial Wire Debug target model |
+| `test_can_receiver` | `fw/can_rx.s` on three engines: frames from a CAN node model are acknowledged in their slot and handed to the host; a wrong CRC and six equal bits are not |
 | `test_two_line_receiver` | a two-line pulse receiver (`fw/two_line_rx.s`), written after the hardware freeze |
 | `test_corner_values_and_collisions` | compare operands, host and engine on the same clock (LATE, halt, a full FIFO), a step requested in reset: each once hid a planted bug |
 | `test_reset_without_clock` | reset reaches the pins with the clock stopped |

@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from lyre.isa import *
 import re
 from lyre.asm import assemble, link, min_period, unchecked
-from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon, BusPads, SwdTarget
+from lyre.models import Bench, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon, BusPads, SwdTarget, CanSender
 from lyre import eth
 from lyre.usb import UsbPort, UsbHost, Stall, data as usb_data
 
@@ -568,6 +568,146 @@ def test_swd_wait_parity_and_silence():
     assert swd(b, 0, 0, 0x4, 0x12345678) == (7, None, 0)            # ... and the data of a write is not sent
     b.tick(400)
     assert not b.chip.u[0].late and b.chip.u[0].run
+
+def can_bench(n=80, tbit=None, at=0.7):
+    """fw/can_rx.s on engines 0 to 2 (one image, three entries), the bus on uio[3] as an
+    open-drain line, and a node that sends frames. n: the clocks per bit the receiver is set
+    up for; tbit: the sender's (default n); at: where in the bit the receiver samples."""
+    img, sym = assemble(FW("can_rx"))
+    assert (sym["sp"], sym["ad"], sym["nbad"], sym["ncut"]) == (3, 4, 5, 6)      # where the host looks
+    node = CanSender(("uio", 3), tbit or n)
+    b = Bench(node)
+    b.load(img)                                                 # one image for all engines
+    s = round(at * n)                                           # the sample point, in clocks
+    b.wr(maddr(0, 3), s - 3, space=SP_PROG)
+    b.wr(maddr(2, 4), n - s - 14, space=SP_PROG)
+    setup(b, 2, 2, n - 1, ins=(FLAG(0), FLAG(1), FLAG(2), FLAG(4)), od=1, oinit=1, pins={11: 0})
+    setup(b, 1, 1, 0, ins=(FLAG(0), FLAG(1), FLAG(2), 0))
+    setup(b, 0, 0, n - 3, ins=(UIO(3), 0, FLAG(2), 0))
+    b.tick(13 * n)                                              # 11 recessive bits: the bus is free
+    return b, node, sym
+
+def can_records(raw):
+    """The receiver's byte stream as (identifier, data, 29-bit, remote, length code) per frame."""
+    raw, out = list(raw), []
+    while raw:
+        kind, ident = raw[0], int.from_bytes(bytes(raw[1:5]), "big")
+        n = 0 if kind & 0x40 else min(kind & 15, 8)
+        assert not kind & 0x30 and len(raw) >= 5 + n, raw
+        out.append((ident, bytes(raw[5:5 + n]), bool(kind & 0x80), bool(kind & 0x40), kind & 15))
+        del raw[:5 + n]
+    return out
+
+def can_run(b, node, raw=None, read=True):
+    """Let the node send everything it has queued; collect what the receiver hands the host."""
+    raw = [] if raw is None else raw
+    while node.busy:
+        b.tick(40)
+        while read and (v := b.pop(2)) is not None:
+            raw.append(v)
+    for _ in range(8 * read):
+        b.tick(40)
+        while (v := b.pop(2)) is not None:
+            raw.append(v)
+    return raw
+
+def can_expect(ident, data=b"", ext=False, rtr=False, dlc=None, **_):
+    return ident, b"" if rtr else bytes(data[:8]), ext, rtr, len(data) if dlc is None else dlc
+
+def can_clean(b, node, n, slack=0.0):
+    """Nothing on the bus that should not be there: the chip pulls the line only in the
+    acknowledge slot of a frame it acknowledges (within `slack` of a bit), and never late."""
+    assert not node.errors, node.errors[:3]
+    for f in node.frames:
+        assert bool(f["pulls"]) == bool(f["acked"]), f
+        assert not f["pulls"] or (-slack * n - 1 < min(f["pulls"]) and max(f["pulls"]) < (1 + slack) * n), (min(f["pulls"]), max(f["pulls"]))
+    assert not any(u.late for u in b.chip.u) and all(b.chip.peek(e << 4 | R_FSTAT) >> 14 == 0 for e in range(3))
+
+CAN_FRAMES = [dict(ident=0x000), dict(ident=0x7FF, data=b"\xff"), dict(ident=0x123, data=b"\x00"), dict(ident=0x555, data=b"\xaa" * 8),
+              dict(ident=0x400, data=bytes(8)), dict(ident=0x3FF, data=b"\xff" * 8), dict(ident=0x2A5, data=bytes(range(1, 9))),
+              dict(ident=0x1FFFFFFF, data=b"\xff" * 8, ext=True), dict(ident=0, ext=True), dict(ident=0x12345678, data=b"\xde\xad", ext=True),
+              dict(ident=0x321, rtr=True, dlc=4), dict(ident=0x1ABCDEF0, rtr=True, dlc=8, ext=True), dict(ident=0x111, data=bytes(8), dlc=13),
+              dict(ident=0x016, data=b"\x5a"), dict(ident=0x065, data=b"\x5a")]      # the last two: a stuff bit follows the CRC
+
+def test_can_receiver_with_acknowledge():
+    """Classic CAN at 500 kbit/s, back to back: 11-bit and 29-bit identifiers, remote frames,
+    every length. Each frame is acknowledged in its slot, to the clock, and reaches the host."""
+    rng = random.Random(5)
+    frames = list(CAN_FRAMES)
+    for _ in range(25):
+        ext = rng.random() < 0.4
+        frames.append(dict(ident=rng.randrange(1 << (29 if ext else 11)), ext=ext,
+                           data=bytes(rng.choice((0, 0xFF, rng.randrange(256))) for _ in range(rng.randrange(9)))))
+    stuffed = lambda f: CanSender.stuffed(CanSender.fields(**f) + [CanSender.crc(CanSender.fields(**f)) >> k & 1 for k in range(14, -1, -1)])
+    assert all(stuffed(f)[-6:-1] in ([0] * 5, [1] * 5) for f in CAN_FRAMES[-2:])     # they are what the comment says
+    b, node, sym = can_bench()
+    for f in frames:
+        node.send(**f)
+    got = can_records(can_run(b, node))
+    assert got == [can_expect(**f) for f in frames]
+    assert all(f["acked"] and (min(f["pulls"]), max(f["pulls"])) == (0, 79) for f in node.frames)
+    can_clean(b, node, 80)
+    assert b.mem(2, sym["nbad"], 2) == [0, 0]
+
+def test_can_receiver_drops_what_is_wrong():
+    """A wrong CRC, a dominant bit after the CRC, six equal bits, a start bit that does not last:
+    none is acknowledged, none reaches the host, each is counted, and the next frame is fine."""
+    b, node, sym = can_bench()
+    good = []
+    def ok(ident, data):
+        node.send(ident, data); good.append(can_expect(ident, data))
+    ok(0x100, b"\x01")
+    node.send(0x101, b"\x02", bad_crc=True)
+    ok(0x102, b"\x03")
+    node.send(0x103, b"\x04", form_error=True)
+    ok(0x104, b"\x05")
+    node.send(0x000, bytes(2), stuff_error=0)                   # six dominant bits
+    ok(0x106, b"\x06")
+    node.send(0x7FF, b"\xff\xff", stuff_error=1)                # six recessive bits
+    ok(0x108, b"\x07")
+    node.send(0x016, b"\x5a", stuff_error=-1)                   # the stuff bit after the CRC
+    ok(0x10A, b"\x08")
+    node.glitch(20)                                             # the bus stays free after these two
+    ok(0x10C, b"\x09")
+    node.glitch(54, gap=1)
+    ok(0x10E, b"\x0a")
+    assert can_records(can_run(b, node)) == good
+    assert [bool(f["acked"]) for f in node.frames] == [True, False] * 5 + [True] * 3
+    can_clean(b, node, 80)
+    assert b.mem(2, sym["nbad"], 2) == [2, 5]                   # CRC and form; three stuff errors and two false starts
+
+def test_can_receiver_bit_rates_and_senders_off_frequency():
+    """125 kbit/s to 1 Mbit/s at a 40 MHz clock, and senders 1.5% fast and slow (CAN allows
+    1.58% between two nodes). At 1 Mbit/s the sample point has to be earlier (60%) to leave
+    time for the acknowledge, and the tolerance tested is 1%."""
+    for n, at, off in ((80, 0.7, 0.015), (80, 0.7, -0.015), (160, 0.7, 0.015), (320, 0.7, -0.015), (40, 0.6, 0.01), (40, 0.6, -0.01), (40, 0.6, 0)):
+        b, node, sym = can_bench(n, n * (1 + off), at)
+        frames = CAN_FRAMES if n < 160 else CAN_FRAMES[5:12]
+        for f in frames:
+            node.send(**f)
+        assert can_records(can_run(b, node)) == [can_expect(**f) for f in frames], (n, off)
+        assert all(f["acked"] for f in node.frames)
+        can_clean(b, node, n, slack=0.15)                       # the slot is where the receiver's clock puts it
+
+def test_can_receiver_when_the_host_does_not_read():
+    """The FIFO fills: the receiver stops taking frames, does not acknowledge what it cannot
+    store, and carries on with a whole frame once the host has read. Nothing is torn, wherever
+    in a record the FIFO filled: before it, inside the identifier, inside the data."""
+    b, node, sym = can_bench()
+    raw, sent, acked, ident = [], [], [], 0x500
+    for before in ((3, 3), (0, 5), (2, 2), (3,)):                # data bytes of the frames that fit: 16, 15, 14, 8 bytes
+        for k, n in enumerate(before + (8, 8)):                 # then one that does not, and one nobody has room for
+            node.send(ident, bytes([ident & 255] * n))
+            if k <= len(before):
+                sent.append(can_expect(ident, bytes([ident & 255] * n)))
+            acked.append(k <= len(before))
+            ident += 1
+        can_run(b, node, read=False)
+        assert b.chip.peek(0x20 | R_FSTAT) >> 8 & 31 == FIFO_DEPTH        # full, with a record on its way
+        can_run(b, node, raw)
+    assert [f["acked"] for f in node.frames] == acked
+    assert can_records(raw) == sent
+    can_clean(b, node, 80)
 
 def usb_bench(tbit=80 / 3, jitter=0.0, seed=1):
     """fw/usb_*.s on the four engines, D- on uio[0] and D+ on uio[1], and a host on the bus."""

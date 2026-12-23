@@ -17,7 +17,7 @@ from lyre.isa import *
 from lyre.isa import OPS, MISC, JMP, ALU, SRC, EVT, SACT
 from lyre.asm import assemble, link, min_period
 from lyre.sim import Chip
-from lyre.models import Pads, BusPads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon, SwdTarget
+from lyre.models import Pads, BusPads, UartMon, UartDrv, SpiTarget, I2cTarget, Ws2812Mon, OneWireDev, SpiCtrl, Ps2Dev, I2cCtrl, ManchesterMon, ManchesterDrv, I2cTiming, EthMon, SwdTarget, CanSender
 from lyre import eth
 from lyre.usb import UsbPort, UsbHost
 
@@ -1177,6 +1177,44 @@ async def test_swd(dut):
     await env.wait(300)
     assert not tgt.errors and not env.pads.clash, tgt.errors[:3]
     assert not (await env.rd(R_CTRL))[0] & 16                      # LATE
+
+
+@cocotb.test()
+async def test_can_receiver(dut):
+    """fw/can_rx.s on three engines: classic CAN at 500 kbit/s from a node that sends. Good
+    frames (11-bit, 29-bit, remote, one with a stuff bit after its CRC) are acknowledged in
+    their slot and handed to the host; one with a wrong CRC and one with six equal bits are not."""
+    node = CanSender(("uio", 3), 80)
+    env = await Env(dut).start(node)
+    await env.load(assemble(FW("can_rx"))[0])                      # one image, three entries: words 0, 1, 2
+    await env.setup(2, 2, 79, ins=(FLAG(0), FLAG(1), FLAG(2), FLAG(4)), od=1, oinit=1, pins={11: 0})
+    await env.setup(1, 1, 0, ins=(FLAG(0), FLAG(1), FLAG(2), 0))
+    await env.setup(0, 0, 77, ins=(UIO(3), 0, FLAG(2), 0))
+    await env.wait(13 * 80)                                        # 11 recessive bits: the bus is free
+    good = [dict(ident=0x2A5, data=bytes(range(1, 9))), dict(ident=0x12345678, data=b"\xde\xad", ext=True),
+            dict(ident=0x321, rtr=True, dlc=4), dict(ident=0x016, data=b"\x5a")]
+    node.send(**good[0])
+    node.send(0x101, b"\x02", bad_crc=True)
+    node.send(**good[1])
+    node.send(0x000, bytes(2), stuff_error=0)
+    node.send(**good[2])
+    node.send(**good[3])
+    raw, idle = [], 0
+    while idle < 4:                                                # read until the node is done and nothing more comes
+        v = await env.pop(2)
+        idle = 0 if v is not None or node.busy else idle + 1
+        raw += [v] * (v is not None)
+    exp = []
+    for f in good:
+        n = 0 if f.get("rtr") else len(f.get("data", b""))
+        exp += [bool(f.get("ext")) << 7 | bool(f.get("rtr")) << 6 | f.get("dlc", n), *f["ident"].to_bytes(4, "big"), *f.get("data", b"")[:n]]
+    assert raw == exp, (bytes(raw).hex(), bytes(exp).hex())
+    assert [bool(f["acked"]) for f in node.frames] == [True, False, True, False, True, True] and not node.errors, node.errors[:3]
+    assert all(not f["pulls"] or (min(f["pulls"]), max(f["pulls"])) == (0, 79) for f in node.frames)   # the slot, to the clock
+    assert [bool(f["pulls"]) for f in node.frames] == [True, False, True, False, True, True]
+    assert await env.rd(maddr(2, 5), 2, space=SP_PROG) == [1, 1]   # counted in the frame engine's memory
+    for e in range(3):
+        assert not (await env.rd(e << 4 | R_CTRL))[0] & 16 and (await env.rd(e << 4 | R_FSTAT))[0] >> 14 == 0
 
 
 @cocotb.test()

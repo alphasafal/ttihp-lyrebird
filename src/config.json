@@ -13,8 +13,8 @@
 
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
-  "//": "Lyrebird: the cells fill about a third of the area the macros leave; 42 spreads them out.",
-  "PL_TARGET_DENSITY_PCT": 42,
+  "//": "Lyrebird: the cells fill about a third of the area the macros leave; 34 spreads them out.",
+  "PL_TARGET_DENSITY_PCT": 34,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
@@ -34,11 +34,13 @@
   "//": "shuttle with several SRAM macros route with the same ones.",
   "GRT_ADJUSTMENT": 0.1,
   "GRT_LAYER_ADJUSTMENTS": [0, 0.35, 0.1, 0.1, 0],
+  "//": "Global routing also keeps two of its cells clear around each macro.",
+  "GRT_MACRO_EXTENSION": 2,
 
   "//": "Detailed routing that has not converged after 20 iterations is not going to (a healthy run",
   "//": "needs fewer than 15); without a limit a bad floorplan runs into the 6 hour limit of the job.",
   "DRT_OPT_ITERS": 20,
-  "DRT_ANTENNA_REPAIR_ITERS": 2,
+  "DRT_ANTENNA_REPAIR_ITERS": 3,
 
   "//": "RUN_LINTER, LINTER_INCLUDE_PDK_MODELS - Disabling the linter is not recommended!",
   "RUN_LINTER": 1,
@@ -52,24 +54,35 @@
   "//": "This section, src/pdn_cfg.tcl, librelane_plugin_sram_pdn.py and odb_stripes.py follow Tiny Tapeout's",
   "//": "example for this macro family, https://github.com/TinyTapeout/ttihp-cmos5l-sram-example (Apache-2.0).",
 
-  "//": "Insert the Project.ExtendPowerStripes step (librelane_plugin_sram_pdn.py) after the PDN generator,",
-  "//": "and Project.RouteReport (librelane_plugin_route_report.py) after detailed routing: it prints where",
+  "//": "Four steps of our own. Project.CheckMacroAbstract (librelane_plugin_macro_abstract.py) runs before",
+  "//": "the floorplan and stops the run if the macro abstract in src/macro is not the PDK's (see MACROS).",
+  "//": "Project.ExtendPowerStripes (librelane_plugin_sram_pdn.py) runs after the PDN generator, and",
+  "//": "Project.PowerGridReport (src/pdn_check.tcl) after it: it prints whether the power grid passes",
+  "//": "OpenROAD's check with the macros connected, long before the check that counts (after routing).",
+  "//": "Project.RouteReport (librelane_plugin_route_report.py) runs after detailed routing: it prints where",
   "//": "the router left violations, if any, and changes nothing.",
   "meta": {
     "flow": "Classic",
     "substituting_steps": {
+      "-OpenROAD.Floorplan": "Project.CheckMacroAbstract",
       "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes",
+      "+Project.ExtendPowerStripes": "Project.PowerGridReport",
       "+OpenROAD.DetailedRouting": "Project.RouteReport"
     }
   },
 
-  "//": "Macro views straight from the PDK (sg13cmos5l_sram is a link to sg13g2_sram).",
+  "//": "Layout and timing views straight from the PDK (sg13cmos5l_sram is a link to sg13g2_sram). The",
+  "//": "abstract is the PDK's without the 16 Metal4 obstruction rectangles that cross the gaps between the",
+  "//": "macro's VDD! and VDDARRAY! pins: the power stripes run straight up these columns, and the flow's",
+  "//": "power grid check calls a stripe over an obstruction a short (PSM-0043, then PSM-0069). There is no",
+  "//": "metal in the gaps; tools/sram_lef.py makes the file and checks that in the macro's GDS.",
   "//": "The macros (236.8 x 191.34 um) stand side by side along the bottom edge, at the right, away from",
   "//": "the pins in the top left corner; flipped (FS) so that their pins, on the macro's bottom edge, face",
   "//": "up towards the logic. x = 3.36 + n * 44.96 um, 269.76 um apart (6 PDN pitches), so every macro",
   "//": "meets the power stripes (PDN_V* below) on the same columns. The first floorplan had the macros",
   "//": "449.6 um apart with logic in the channels between them, and detailed routing did not converge:",
-  "//": "601 violations were left after 64 iterations, most of them shorts on Metal4.",
+  "//": "601 violations were left after 64 iterations, most of them shorts on Metal4. With this one and",
+  "//": "the routing settings above it reaches 0 violations in 9 iterations.",
   "MACROS": {
     "RM_IHPSG13_1P_512x16_c2_bm_bist": {
       "instances": {
@@ -79,7 +92,7 @@
         "core.mem3.sram": { "location": [1442.08, 3.78], "orientation": "FS" }
       },
       "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_512x16_c2_bm_bist.gds"],
-      "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_512x16_c2_bm_bist.lef"],
+      "lef": ["dir::macro/RM_IHPSG13_1P_512x16_c2_bm_bist.lef"],
       "lib": {
         "*_typ_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_512x16_c2_bm_bist_typ_1p20V_25C.lib"],
         "*_fast_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_512x16_c2_bm_bist_fast_1p32V_m55C.lib"],
@@ -117,8 +130,7 @@
   "//": "The Tiny Tapeout precheck runs the full KLayout DRC deck on the final GDS instead.",
   "RUN_MAGIC_DRC": 0,
 
-  "//": "Magic extracts the SRAM from its LEF abstract, so the power stripes crossing the macro's",
-  "//": "Metal4 obstruction show up as illegal overlaps (there is no metal there in the GDS).",
+  "//": "Magic extracts the SRAM from its LEF abstract; an overlap it reports there is not an error.",
   "ERROR_ON_ILLEGAL_OVERLAPS": 0,
 
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",

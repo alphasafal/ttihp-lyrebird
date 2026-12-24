@@ -1,7 +1,8 @@
 # Lyrebird instruction set
 
-Every instruction is one 16-bit word. An instruction takes one engine clock, with one
-exception: a load or store (`ldm`, `stm`) takes two.
+Every instruction is one 16-bit word. An instruction takes one clock, with one exception: a
+load or store (`ldm`, `stm`) takes two (one, in an engine that runs on a prescaler: see
+"Memory").
 
 ```
  15   14..11   10..0
@@ -114,6 +115,11 @@ time passes: the timer counts and a tick can come due. `ldm` delivers its word a
 the second clock. Count a load or store as two instructions when you fit code between two `@`
 (the assembler does).
 
+The second clock is a clock of the chip, not of the engine. An engine on a prescaler
+(`PRESC` > 0) has chip clocks to spare between its own, the memory's second clock is one of
+them, and a load or store costs that engine one engine clock instead of two. The assembler
+counts two in either case, which is on the safe side.
+
 ```
         ldi   r1, table       ; r1 = address of the table
         ldm   r0, [r1]+       ; r0 = table[0], r1 moves on
@@ -133,8 +139,11 @@ deep). `jmpr r` jumps to a computed address, which is how a dispatch table is wr
 
 The four engines form a ring: engine 1 can `take` the bytes engine 0 pushes, engine 2 those
 of engine 1, engine 3 those of engine 2, and engine 0 those of engine 3. The bytes come out
-of the same 16-byte output FIFO the host reads, so a byte goes to whoever removes it first;
-a program whose output feeds the next engine should not also be read by the host. This makes
+of the same 16-byte output FIFO the host reads, so a byte goes to whoever asks for it first,
+and to nobody else: a byte is the host's from the moment its read is shown that byte, and
+until that read ends the next engine finds the FIFO empty. A program whose output feeds the
+next engine is normally not read by the host as well, but it can be (to watch a pipeline, for
+instance) and no byte is lost or delivered twice. This makes
 the engines stages of a pipeline: one receives bits, the next checks or converts bytes, the
 third sends (`fw/usb_*.s`, `fw/eth_tx.s`).
 
@@ -144,7 +153,9 @@ An event is `src.type` with type `lo`, `hi`, `fall` or `rise`, for example `in0.
 `tick.hi`. Encoding: `{src[2:0], type[1:0]}`. An edge is the pin differing from its value one
 engine clock earlier, so it is seen only if the engine is at the `wait` on that clock. If both events fire on the same
 clock, A wins and `C = 0`. Every `wait` writes `C`, including the one-event form (which
-leaves `C = 0`), so test a flag *before* waiting if the branch needs it.
+leaves `C = 0`), so test a flag *before* waiting if the branch needs it. A clock in which the
+engine sits out a load, a store or a host access to its memory does not count as "one engine
+clock earlier": an edge that falls in it is seen on the next clock.
 
 ```
         wait  in0.fall             ; one event
@@ -192,8 +203,11 @@ Behaviour the sections above leave open. The golden model defines it and the RTL
 * The host can read and write an engine's memory while the engine runs. Each word costs the
   engine two clocks, in which time passes but nothing executes (`docs/architecture.md`,
   "Host port").
-* `C` is written by compares, `tst`, shifts, `lfsr`, `pull`/`push` and every `wait`. Loads,
-  moves, pin instructions and branches leave it alone.
+* `C` is written by `add`, `sub`, `shl`, `shr`, the compares, `clc`/`sec`, `tst`, `sho`/`shi`,
+  `pull`/`take`/`push` and every `wait`. Everything else leaves it alone: loads, moves, logic,
+  `addi`, `swap`, pin instructions, branches, and `lfsr`, which reads `C` and keeps it.
+* Operand bits the table does not name are ignored, and an encoding it does not list (opcode
+  8 with `[7:4]` above 12, opcode 14 with `[9:8]` = 3) does nothing.
 * `@ pld r` reloads the timer with the old `PERIOD`; the new one counts from the next `@`.
   The same holds for a host write to `PERIOD` on the clock of an `@`.
 * `pull r, nb` on an empty FIFO leaves `r` unchanged (and `C = 0`).
@@ -203,10 +217,11 @@ Behaviour the sections above leave open. The golden model defines it and the RTL
 * Flags: if engines set and clear one flag on the same clock, set wins; set or clear together
   with toggle gives the value 0 for `setf` + `tglf` and 1 for `clrf` + `tglf`.
 * A host write to `CTRL` replaces the run and reset bits as written; there is no
-  read-modify-write. A single step is one engine clock. A load or store needs one step: its
-  second clock, in which nothing executes, passes by itself before the next step can come.
-  A step that comes due on a clock in which the host has the engine's memory is taken on the
-  next engine clock instead.
+  read-modify-write. A single step is one engine clock, always: the timer moves by one. A
+  load or store needs one step: its second clock, in which nothing executes, passes by itself
+  before the next step can come. A step that comes due on a clock in which the host has the
+  engine's memory waits for the next engine clock, and no time passes for the engine while it
+  waits.
 * An open-drain slot mapped to a `uo_out` pin (which cannot be released) drives high when
   its value is 1.
 * Words of memory that were never written are undefined on the chip (an SRAM powers up with
@@ -232,7 +247,9 @@ engine clocks.
 in 1/256 of a clock: every pinned instruction adds `FRAC` to an 8-bit accumulator, and when
 it overflows that period is one clock longer. The average period is `PERIOD + 1 + FRAC/256`
 clocks, with no edge more than one clock from the ideal grid. Low-speed USB at 40 MHz is
-26.67 clocks per bit: `PERIOD` 25, `FRAC` 171. `thalf` and `tld` do not use the fraction.
+26.67 clocks per bit: `PERIOD` 25, `FRAC` 171. `thalf` and `tld` do not use the fraction, and
+the longest period, `PERIOD` = 0xFFFF (65,536 clocks), is never lengthened: the timer has 16
+bits.
 
 ## Examples
 

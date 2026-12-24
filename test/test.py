@@ -77,7 +77,7 @@ class Env:
                 m.step(s.pads)
             d.ui_in.value, d.uio_ext.value = s.pads.ui, s.pads.ext
             if s.iss and s.n >= 6 + RST_SYNC:             # mirror the host port's bus activity
-                wr = pop = mrd = None
+                wr = pop = mrd = claim = None
                 space, addr = int(c.h_space.value), int(c.h_addr.value)
                 if int(c.h_wr.value):
                     wr = (space, addr if space == SP_PROG else addr & 255, int(c.h_wdata.value), int(c.h_bcast.value))
@@ -85,8 +85,10 @@ class Env:
                     pop = addr & 255
                 if int(c.h_mrd.value):
                     mrd = addr
+                if int(c.h_claim.value):
+                    claim = addr & 255
                 before = [(u.out, u.oe) for u in s.iss.u]
-                s.iss.step(s.pads.ui, s.pads.uio_in(), wr, pop, miso=uo >> 3 & 1, mrd=mrd)
+                s.iss.step(s.pads.ui, s.pads.uio_in(), wr, pop, miso=uo >> 3 & 1, mrd=mrd, claim=claim)
                 if s.cov is not None:
                     for u, w, pre in zip(s.iss.u, s.iss.executed, before):
                         s.cov.update(bins(w, u, pre) if w is not None else [])
@@ -287,9 +289,12 @@ async def test_host_port_corner_cases(dut):
             if p.get(s.pin) != s.level: s.level ^= 1; s.at.append(p.cycle)
     tick, seen = 160, Edges(("uo", 4))
     await env.restart(seen)
-    await env.load(assemble("tgl 0\n" * 200 + ".org 300\n" + "jmp 250\n" * 4)[0])
+    await env.load(assemble("ldi r0, 200\n tld r0\n" + "tgl 0\n" * 198 + ".org 300\n" + "jmp 250\n" * 4)[0])
     await env.setup(0, 0, 0, presc=tick - 1, pins={4: 0})
     await env.wr(R_CTRL, 2); await env.wr(R_CTRL, 0)         # reset, stopped, PC = 0
+    for _ in range(2):                                       # two steps set the timer to 200
+        await env.wr(R_CTRL, 4)
+        await env.wait(tick + 8)
     seen.at.clear()
     await env.wr(R_CTRL, 4)
     await env.wait(tick + 8)
@@ -305,8 +310,11 @@ async def test_host_port_corner_cases(dut):
         if seen.at[-1] - end > tick:
             held.append(phase)
     dut._log.info(f"steps held back by a read-back: at phases {held}")
-    assert (await env.rd(R_CTRL))[0] >> 7 == steps           # every step ran one 'tgl', never the word being read
+    assert (await env.rd(R_CTRL))[0] >> 7 == steps + 2       # every step ran one 'tgl', never the word being read
     assert len(held) == 2, held                              # the memory access and the clock after it
+    # A step is one engine clock, also when it had to wait for the memory: the timer has
+    # counted the steps and nothing else. (A step that waited used to count twice.)
+    assert (await env.rd(R_T))[0] == 200 - steps
     await env.load(assemble("ldi r0, 0x5A\npush r0\nldi r0, 0xA5\npush r0\nhalt")[0])
     await env.setup(0, 0, 0)
     await env.wait(20)
@@ -937,6 +945,16 @@ async def test_fractional_period(dut):
         assert all(abs(t - e[0] - k * ideal) < 1 for k, t in enumerate(e)), (period, frac)
         assert (await env.rd(R_PRESC))[0] == frac << 8 and not (await env.rd(R_CTRL))[0] & 16
 
+    # The longest period takes no extra clock. 65535 + 1 does not fit the timer: it used to
+    # wrap to 0, which put the next tick two clocks away instead of 65,536 and set LATE (found
+    # by the review of December 24; the proof of the timing rule had the same wrap in it).
+    # Seen here without waiting 65,536 clocks: the second reload is the one with the carry.
+    await env.wr(R_CTRL, 2)
+    await env.load(assemble("@ nop\n tld r0\n @ nop\n halt")[0])
+    await env.wr(R_PERIOD, 0xFFFF); await env.wr(R_PRESC, 255 << 8); await env.wr(R_CTRL, 1)
+    await env.wait(8)
+    assert (await env.rd(R_T))[0] == 0xFFFE and not (await env.rd(R_CTRL))[0] & 16
+
 
 @cocotb.test()
 async def test_fifo_depth_and_overflow(dut):
@@ -1056,24 +1074,47 @@ async def test_engine_to_engine_bytes(dut):
         tail.append(v)
     assert tail[-1] == 0x51 and (await env.rd(R_FSTAT))[0] == 0
 
-    # The host is reading a byte from a FIFO when an engine takes that same byte: the host's
-    # read had already seen it, so both have it, and the FIFO stays in order afterwards.
+    # The host is reading a byte from a FIFO when the next engine wants one. The byte the host
+    # was shown is the host's, and the engine gets the one after it: nothing is lost and
+    # nothing is delivered twice, wherever in the host's read the engine asks. (Until the
+    # review of December 24 both got the same byte and the next one was thrown away, and
+    # this test, with one byte in the FIFO, called that correct.)
     await env.restart()
-    image, sym = assemble("src: ldi r0, 0x11\n push r0\n wait in0.hi\n ldi r0, 0x22\n push r0\n ldi r0, 0x33\n push r0\n halt\n"
-                          "dst: wait in0.hi\n take r1\n halt")
+    image, sym = assemble("src: ldi r0, 1\n push r0\n ldi r0, 2\n push r0\n ldi r0, 3\n push r0\n halt\n"
+                          "dst: wait in0.rise\n take r1\n halt")
     await env.load(image)
-    await env.setup(0, sym["src"], 0, ins=(UI(5), 0, 0, 0))
+    await env.setup(0, sym["src"], 0)
     await env.setup(1, sym["dst"], 0, ins=(UI(4), 0, 0, 0))
+    frame, seen = 67 * env.half, []
+    for d in range(frame + 9):                              # every clock of the read, and past its end
+        for e in (0, 1):
+            await env.wr(e << 4 | R_CTRL, 2)                # both start again; the FIFO is emptied
+            await env.wr(e << 4 | R_CTRL, 1)
+        job = cocotb.start_soon(env.pop(0))                 # the host reads one byte ...
+        await env.wait(d)
+        env.pads.put(("ui", 4), 1)                          # ... and d clocks into the read the engine asks
+        host = await job
+        await env.wait(8)
+        env.pads.put(("ui", 4), 0)
+        eng = (await env.rd(0x10 | R_R0 + 1))[0]
+        rest = [await env.pop(0), await env.pop(0)]
+        assert {host, eng} == {1, 2} and rest == [3, None], (d, host, eng, rest)
+        seen.append(host)
+    assert seen == sorted(seen, reverse=True) and set(seen) == {1, 2}      # the engine first, then the host first
+    dut._log.info(f"asked in the first {seen.index(1)} clocks of the read, the engine has the first byte; after that the host")
 
-    async def later(n, pin):
-        await env.wait(n)
-        env.pads.put(pin, 1)
-    cocotb.start_soon(later(170, ("ui", 4)))                # in the middle of the host's read
-    assert await env.pop(0) == 0x11
-    assert (await env.rd(0x10 | R_R0 + 1))[0] == 0x11 and (await env.rd(R_FSTAT))[0] == 0
-    env.pads.put(("ui", 5), 1)
-    await env.wait(20)
-    assert [await env.pop(0), await env.pop(0), await env.pop(0)] == [0x22, 0x33, None]
+    # Reading another register of that unit hides nothing: with bytes waiting, a take that
+    # does not wait never comes back empty, whatever the host reads meanwhile.
+    await env.restart()
+    image, sym = assemble("src: push r0\n jmp src\n"         # a take every third clock: a word of a read is 128
+                          "dst: take r0, nb\n jnc miss\n jmp dst\nmiss: addi r2, 1\n jmp dst")   # clocks, so it meets every phase
+    await env.load(image)
+    await env.setup(0, sym["src"], 0)
+    await env.wait(40)                                       # the FIFO is full by now
+    await env.setup(1, sym["dst"], 0)
+    for reg in (R_CTRL, R_FSTAT, R_R0, R_T) * 6:
+        await env.rd(reg, 3)                                 # bursts: three words each
+    assert (await env.rd(0x10 | R_R0 + 2))[0] == 0           # engine 1 never found the FIFO empty
 
 
 @cocotb.test()

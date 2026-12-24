@@ -11,6 +11,7 @@ module lyre_unit (
     // host register bus, already decoded for this unit
     input  wire         wr,
     input  wire         pop,      // a read of a valid word was committed
+    input  wire         hclaim,   // the host is in the middle of reading a word of this unit
     input  wire [3:0]   ra,
     input  wire [15:0]  wd,
     output reg  [15:0]  rd,
@@ -94,8 +95,11 @@ module lyre_unit (
       .f_clr(f_clr), .f_set(f_set), .f_tgl(f_tgl), .halt(halt),
       .pc(pc), .link(link), .out(out), .oe(oe), .p(p), .t(t), .regs(regs), .c(c), .late(late), .dbg(edbg));
 
+  // A byte goes to whoever takes it first, and the host takes it when its read of the FIFO
+  // shows it the byte, not sixteen clock edges later when the read ends: for that long the
+  // next engine sees the FIFO as empty.
   assign dn_data = rx_head;
-  assign dn_ne   = rx_ne;
+  assign dn_ne   = rx_ne & ~(hclaim & (ra == 4'd6));
 
   always @*
     case (ra)

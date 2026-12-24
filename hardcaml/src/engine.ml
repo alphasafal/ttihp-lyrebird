@@ -111,7 +111,8 @@ let create (i : _ I.t) =
   let hold = i.hmem |: bub.value in
   (* the memory is not showing an instruction *)
   let ce = cnt.value ==:. 0 in
-  let eclk = ce &: (i.run |: step_pend.value) &: ~:(i.erst) in
+  (* a single step waits for the memory with time standing still: one step, one engine clock *)
+  let eclk = ce &: (i.run |: (step_pend.value &: ~:hold)) &: ~:(i.erst) in
   (* an engine clock: time passes *)
   let exec = eclk &: ~:hold &: ready in
   (* --------------------------------------------------------------- execute *)
@@ -227,7 +228,7 @@ let create (i : _ I.t) =
         ; when_ eclk
             [ t <-- mux2 t_half (gnd @: p.value.:[15, 1])
                       (mux2 t_ld b
-                         (mux2 t_p (p.value +: uresize acc_n.:(8) 16)
+                         (mux2 t_p (p.value +: uresize (acc_n.:(8) &: ~:(reduce ~f:( &: ) (bits_msb p.value))) 16)
                             (mux2 tz (zero 16) (t.value -:. 1))))
             ; stale <-- (~:reload &: (stale.value |: tz))
             ; when_ t_p [ acc <-- acc_n.:[7, 0] ]

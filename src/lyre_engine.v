@@ -98,7 +98,9 @@ module lyre_engine (
   wire ready   = (~sync | tz) & (~is_wait | ev_a | ev_b) & (~is_fifo | ir[0] | f_ok);
   wire hold    = hmem | bub;                         // the memory is not showing an instruction
   wire ce      = cnt == 8'd0;
-  wire eclk    = ce & (run | step_pend) & ~erst;     // an engine clock: time passes
+  // An engine clock: time passes. A single step waits for the memory with time standing
+  // still, so that a step is always exactly one engine clock.
+  wire eclk    = ce & (run | step_pend & ~hold) & ~erst;
   wire exec    = eclk & ~hold & ready;
 
   // --------------------------------------------------------------- execute
@@ -243,7 +245,7 @@ module lyre_engine (
           default: r3 <= ir;
         endcase
         if (eclk) begin
-          t     <= t_half ? {1'b0, p[15:1]} : t_ld ? b : t_p ? p + {15'd0, acc_n[8]} : tz ? 16'd0 : t - 16'd1;
+          t     <= t_half ? {1'b0, p[15:1]} : t_ld ? b : t_p ? p + {15'd0, acc_n[8] & ~&p} : tz ? 16'd0 : t - 16'd1;
           stale <= ~reload & (stale | tz);
           if (t_p) acc <= acc_n[7:0];
           if (~hold) prev <= src;

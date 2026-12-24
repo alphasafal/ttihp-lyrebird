@@ -25,7 +25,7 @@ MUTANTS = [
     (E, "(ir[7] ? a[15] : a[7])", "a[15]", "8-bit msb-first shift-out taps bit 15"),
     (E, "{a[15:8], sbit, a[7:1]}", "{sbit, a[15:1]}", "8-bit lsb-first shift-in inserts at bit 15"),
     (E, "2'd3: out_n[rsi] = ~out[rsi];", "2'd3: out_n[rsi] = ~out_n[rsi];", "side toggle uses the new data bit"),
-    (E, "t_p ? p + {15'd0, acc_n[8]}", "t_p ? p - 16'd1 + {15'd0, acc_n[8]}", "bit period one clock short"),
+    (E, "t_p ? p + {15'd0, acc_n[8] & ~&p}", "t_p ? p - 16'd1 + {15'd0, acc_n[8] & ~&p}", "bit period one clock short"),
     (E, "t_half ? {1'b0, p[15:1]}", "t_half ? p", "thalf loads a full period"),
     (E, "stale <= ~reload & (stale | tz);", "stale <= stale | tz;", "stale never cleared"),
     (E, "if (sync & stale & chain) late", "if (sync & stale) late", "late flag ignores the chain"),
@@ -76,7 +76,7 @@ MUTANTS = [
      "not observable: the simulation has no metastability; checked by reading the source"),
     # v2: the memory, calls, the period's fraction, deeper FIFOs, bytes between engines, the host port
     (E, "        if (eclk) begin", "        if (eclk & ~hold) begin", "time stops while the memory is busy", "test_memory_calls_and_pages"),
-    (E, "t_p ? p + {15'd0, acc_n[8]}", "t_p ? p", "the fraction of the period is ignored", "test_fractional_period"),
+    (E, "t_p ? p + {15'd0, acc_n[8] & ~&p}", "t_p ? p", "the fraction of the period is ignored", "test_fractional_period"),
     (E, "if (t_p) acc <= acc_n[7:0];", "if (exec) acc <= acc_n[7:0];", "the fraction advances on every instruction", "test_fractional_period"),
     (E, "if (mem_x & ~ir[10]) ldd <= rdi;", "if (mem_x & ~ir[10]) ldd <= rsi;", "a loaded word lands in the address register", "test_memory_calls_and_pages"),
     (E, "wdst = rsi; wval = b + 16'd1; end   //", "wdst = rsi; wval = b; end   //", "[r]+ does not move the address", "test_memory_calls_and_pages"),
@@ -112,6 +112,14 @@ MUTANTS = [
     (H, "wire next   = rise & ((ph == 2'd1 & last8) | (data & last16));", "wire next   = rise & (ph == 2'd1 & last8);", "a memory read burst repeats its first word", "test_memory_calls_and_pages"),
     (H, "bcast <= sin[3];", "bcast <= 1'b0;", "the broadcast bit is ignored", "test_memory_calls_and_pages"),
     (H, "mrd   <= next & ~wmode & ~space;", "mrd   <= next & ~space;", "a memory write also reads: the engine loses two more clocks per word", "test_memory_calls_and_pages"),
+    # the three errors the review of December 24 found in the hardware, put back one at a time,
+    # and the ways the repair of the third could itself be wrong
+    (E, "acc_n[8] & ~&p}", "acc_n[8]}", "the longest period wraps to zero when its fraction carries", "test_fractional_period"),
+    (E, "(run | step_pend & ~hold)", "(run | step_pend)", "a step that waits for the memory counts time twice", "test_host_port_corner_cases"),
+    (U, "rx_ne & ~(hclaim & (ra == 4'd6))", "rx_ne", "the next engine takes the byte the host is reading, and the one after it is lost", "test_engine_to_engine_bytes"),
+    (H, "(ld ? fall : vld)", "vld", "the byte is not yet the host's on the clock the host latches it", "test_engine_to_engine_bytes"),
+    (U, "~(hclaim & (ra == 4'd6))", "~hclaim", "reading any register of a unit hides its FIFO from the next engine", "test_engine_to_engine_bytes"),
+    (T, ".hclaim(h_claim & sel)", ".hclaim(h_claim)", "reading one unit's FIFO hides every unit's", "test_engine_to_engine_bytes"),
 ]
 
 def run(src, env=None):

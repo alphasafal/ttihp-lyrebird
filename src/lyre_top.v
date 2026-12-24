@@ -37,14 +37,17 @@ module lyre_top (
     end
 
   // ---------------------------------------------------------------- host port
-  wire        h_wr, h_pop, h_space, h_bcast, h_mrd, miso;
+  wire        h_wr, h_pop, h_claim, h_space, h_bcast, h_mrd, miso;
+  /* verilator lint_off UNUSEDSIGNAL */
+  wire [43:0] h_dbg;             // unused here: the proof of the FIFO read looks at it
+  /* verilator lint_on UNUSEDSIGNAL */
   wire [10:0] h_addr;
   wire [15:0] h_wdata;
   reg  [15:0] h_rdata;
   lyre_host host (
       .clk(clk), .rst_n(rst_ni), .csn(ui_s[0]), .sck(ui_s[1]), .mosi(ui_s[2]), .miso(miso),
-      .wr(h_wr), .pop(h_pop), .space(h_space), .bcast(h_bcast), .mrd(h_mrd),
-      .addr(h_addr), .wdata(h_wdata), .rdata(h_rdata));
+      .wr(h_wr), .pop(h_pop), .claim(h_claim), .space(h_space), .bcast(h_bcast), .mrd(h_mrd),
+      .addr(h_addr), .wdata(h_wdata), .rdata(h_rdata), .dbg(h_dbg));
 
   // ------------------------------------------------------- engines and memories
   reg  [7:0]      flags;
@@ -72,7 +75,8 @@ module lyre_top (
     for (g = 0; g < 4; g = g + 1) begin : u
       wire sel = h_space & (h_addr[7:4] == g);
       lyre_unit unit (
-          .clk(clk), .rst_n(rst_ni), .wr(h_wr & sel), .pop(h_pop & sel), .ra(h_addr[3:0]),
+          .clk(clk), .rst_n(rst_ni), .wr(h_wr & sel), .pop(h_pop & sel), .hclaim(h_claim & sel),
+          .ra(h_addr[3:0]),
           .wd(h_wdata), .rd(rd_all[16*g+:16]),
           .hmem(hmem[g]), .ir(ir_all[16*g+:16]), .m_addr(ma_all[9*g+:9]), .m_we(mwe_all[g]),
           .m_wd(mwd_all[16*g+:16]), .insrc(insrc),

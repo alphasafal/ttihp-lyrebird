@@ -40,7 +40,7 @@
   "//": "Detailed routing that has not converged after 20 iterations is not going to (a healthy run",
   "//": "needs fewer than 15); without a limit a bad floorplan runs into the 6 hour limit of the job.",
   "DRT_OPT_ITERS": 20,
-  "DRT_ANTENNA_REPAIR_ITERS": 3,
+  "DRT_ANTENNA_REPAIR_ITERS": 12,
 
   "//": "RUN_LINTER, LINTER_INCLUDE_PDK_MODELS - Disabling the linter is not recommended!",
   "RUN_LINTER": 1,
@@ -67,7 +67,9 @@
       "-OpenROAD.Floorplan": "Project.CheckMacroAbstract",
       "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes",
       "+Project.ExtendPowerStripes": "Project.PowerGridReport",
-      "+OpenROAD.DetailedRouting": "Project.RouteReport"
+      "+OpenROAD.DetailedRouting": "Project.RouteReport",
+      "+OpenROAD.STAPostPNR": "Project.SlewCapReport",
+      "+OpenROAD.IRDropReport": "Project.AntennaGate"
     }
   },
 

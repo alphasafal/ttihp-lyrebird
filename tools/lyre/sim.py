@@ -57,7 +57,7 @@ class Unit:
         # Held: the memory is not showing this engine an instruction. Time still passes.
         hold = hmem is not None or s.bub
         ce = s.cnt == 0
-        eclk = ce and (s.run or s.step_pend) and not s.rst          # an engine clock
+        eclk = ce and (s.run or s.step_pend and not hold) and not s.rst     # an engine clock (a step waits for the memory)
         ex = eclk and not hold and ready
         mem_ex = bool(ex and op == 15)
         w_ctrl = wr[1] if wr and wr[0] == R_CTRL else 0
@@ -88,6 +88,7 @@ class Unit:
                 carry = 0
                 if ex and sync and not t_half and not t_ld:   # fractional part of the period
                     carry, s.acc = (s.acc + s.frac) >> 8, (s.acc + s.frac) & 255
+                    carry &= s.p != M16                       # the longest period takes no extra clock
                     s.carry = bool(carry)
                 t_n = (s.p >> 1 if t_half else b if t_ld else (s.p + carry) & M16 if ex and sync
                        else 0 if tz else s.t - 1)
@@ -250,12 +251,14 @@ class Chip:
         return s.ui_s | s.uio_s << 8 | (s.pads()[0] | miso << 3) << 16 | s.flags << 24
 
     # --------------------------------------------------------------- clock
-    def step(s, ui=0, uio=0xFF, wr=None, pop=None, miso=0, mrd=None):
+    def step(s, ui=0, uio=0xFF, wr=None, pop=None, miso=0, mrd=None, claim=None):
         """One rising clock edge. ui/uio: pad values sampled by this edge.
         wr: (space, addr, data[, broadcast]) host write landing on this edge. In the memory
         space addr = engine << 9 | word, and broadcast writes the word to all four engines.
         pop: REG address whose read was committed on this edge (FIFO pop).
-        mrd: memory address the host reads on this edge; the word is in `mdata` two edges later."""
+        mrd: memory address the host reads on this edge; the word is in `mdata` two edges later.
+        claim: REG address of a FIFO the host is in the middle of reading on this edge: its
+        byte is the host's, and the next engine sees that FIFO as empty."""
         insrc, flag = s._insrc(miso), [0, 0, 0]
         ups = [tuple(u.rx) for u in s.u]            # every output FIFO as it stands before this edge
         if s.mcap is not None:
@@ -269,7 +272,8 @@ class Chip:
                 hmem = ('w', wr[1] & (MEM - 1), wr[2])
             elif mrd is not None and mrd >> AW == e:
                 hmem = ('r', mrd & (MEM - 1), 0)
-            s.executed[e] = u.step(insrc, uwr, mine(pop) and pop & 15 == R_FIFO, flag, hmem, ups[e - 1])
+            up = () if claim is not None and claim == ((e - 1) % N_ENG) << 4 | R_FIFO else ups[e - 1]
+            s.executed[e] = u.step(insrc, uwr, mine(pop) and pop & 15 == R_FIFO, flag, hmem, up)
         for e, u in enumerate(s.u):                 # a taken byte leaves the FIFO it came from
             src = s.u[e - 1]                        # (once, if the host popped the same byte on this edge)
             if u.took and not src.popped and not src.rst_edge:

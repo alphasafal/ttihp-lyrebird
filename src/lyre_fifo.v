@@ -41,4 +41,10 @@ module lyre_fifo #(
       if (do_pop) rp <= rp + 1'b1;
       n <= n + {{LG{1'b0}}, do_push} - {{LG{1'b0}}, do_pop};
     end
+
+`ifdef FORMAL
+  // the level is the distance between the pointers and never more than the depth; with
+  // that, a push cannot land on the head (used by formal/fv_fifo_read.v)
+  always @(posedge clk) if (rst_n) assert (n <= (1 << LG) && n[LG-1:0] == wp - rp);
+`endif
 endmodule

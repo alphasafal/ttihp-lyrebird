@@ -1,13 +1,19 @@
 #!/bin/sh
-# Formal checks with Yosys + yosys-smtbmc (set SOLVER to any solver yosys-smtbmc supports; default z3).
-#   formal/run.sh            run everything; exits non-zero if any proof fails, any cover is
-#                            unreached, or any planted bug is not caught
-#   formal/run.sh engine     only parts 1 and 2;  formal/run.sh firmware   only parts 3 and 4
-# 1. Engine timing rules for every program and every memory content: formal/fv_engine.v, an
-#    independent statement of the rules. Base case + induction + covers.
-# 2. Wrong engines must each fail (1).
-# 3. UART TX firmware on the engine RTL with its memory: two frames, bounded model check + cover.
-# 4. Two planted bugs must fail (3): an engine that never pulls 0x42, and a firmware that
+# Formal checks with Yosys, yosys-smtbmc (z3) and the ABC that comes with Yosys.
+#   formal/run.sh            run everything; exits non-zero if any proof fails, any situation
+#                            that should be reachable is not, or any planted bug is not caught
+#   formal/run.sh engine     parts 1 and 2;  formal/run.sh host   parts 3 and 4;
+#   formal/run.sh firmware   parts 5 and 6
+# 1. The engine against a reference written from docs/isa.md and docs/architecture.md, for
+#    every program and every memory content, forever: formal/fv_engine.v. Induction.
+# 2. Wrong engines must each fail (1): formal/wrong.py engine.
+# 3. The host's read of a FIFO the next engine also takes from, for every sequence on the
+#    SPI pins, forever: formal/fv_fifo_read.v. Induction; then each situation it speaks of
+#    is found from reset, and the first 300 clocks from reset are checked a second time
+#    with a different tool.
+# 4. Wrong host ports and units must each fail (3): formal/wrong.py host.
+# 5. UART TX firmware on the engine RTL with its memory: two frames, bounded model check + cover.
+# 6. Two planted bugs must fail (5): an engine that never pulls 0x42, and a firmware that
 #    sends one byte and stops.
 set -e
 cd "$(dirname "$0")"
@@ -32,44 +38,44 @@ engine() {   # $1 = engine source, $2 = output
 uart() {     # $1 = PERIOD, $2 = engine source, $3 = directory of the ROM, $4 = frames the cover must reach
   yosys -q -p "read_verilog -formal -DF_PERIOD=16'd$1 -DF_FRAMES=2'd$4 -I$3 $2 fv_uart_tx.v; prep -top fv_uart_tx; flatten; async2sync; dffunmap; write_smt2 -wires build/fv_uart_tx.smt2"
 }
-wrong() {    # $1 = what is wrong, $2 = sed expression that makes it so
-  sed "$2" ../src/lyre_engine.v > build/engine_w.v
-  if cmp -s ../src/lyre_engine.v build/engine_w.v; then echo "$1: the edit did not apply"; exit 1; fi
-  engine build/engine_w.v build/fv_engine_w.smt2
-  if fails -s $S -t 12 build/fv_engine_w.smt2 || fails -s $S -i -t 2 build/fv_engine_w.smt2; then
-    echo "  caught: $1"
-  else
-    echo "  NOT caught: $1"; exit 1
-  fi
+host() {     # $1 = extra options for read_verilog, $2 = output
+  yosys -q -p "read_verilog -formal $1 cut_engine.v ../src/lyre_fifo.v ../src/lyre_unit.v ../src/lyre_host.v fv_fifo_read.v; prep -top fv_fifo_read; flatten; memory_map; async2sync; dffunmap; write_smt2 -wires $2"
+}
+aig() {      # $1 = extra options for read_verilog: the same bench for ABC
+  yosys -q -p "read_verilog -formal $1 cut_engine.v ../src/lyre_fifo.v ../src/lyre_unit.v ../src/lyre_host.v fv_fifo_read.v; prep -top fv_fifo_read; flatten; memory_map; async2sync; setundef -undriven -anyseq; setattr -unset keep; delete -output; opt -full; techmap; opt -fast; dffunmap; abc -g AND -fast; opt_clean; write_aiger -I -B -zinit build/fv_fifo_read.aig"
+  yosys-abc -c "read_aiger build/fv_fifo_read.aig; fold; strash; bmc3 -F 300 -T 1800" 2>&1 | grep -E "asserted in|No output asserted" | sed 's/Output [0-9]* of miter "[^"]*" was asserted/reached/; s/  *Time.*//; s/\. Resource.*//'
 }
 
-if [ "$PART" != firmware ]; then
-echo "== engine: the timing rules hold for all programs (properties in formal/fv_engine.v)"
+if [ "$PART" = all ] || [ "$PART" = engine ]; then
+echo "== engine: it is the reference of formal/fv_engine.v, for all programs, forever"
 engine ../src/lyre_engine.v build/fv_engine.smt2
-smt -s $S -t 12 build/fv_engine.smt2
-smt -s $S -i -t 2 build/fv_engine.smt2
-smt -s $S -c -t 24 build/fv_engine.smt2
+smt -s $S -t 4 build/fv_engine.smt2          # from reset
+smt -s $S -i -t 2 build/fv_engine.smt2       # and from any state that agrees, one clock on
+smt -s $S -c -t 24 build/fv_engine.smt2      # the situations it speaks of occur
 
-echo "== the properties are strong enough: wrong engines must fail"
-wrong "every pinned instruction runs one clock late" 's/wire ready   = (~sync | tz) \&/wire ready   = (~sync | (tz \& stale)) \&/'
-wrong "a pinned instruction runs one clock early" "s/wire ready   = (~sync | tz) \&/wire ready   = (~sync | (t <= 16'd1)) \&/"
-wrong "the prescaler counts by two" "s/cnt - 8'd1/cnt - 8'd2/"
-wrong "the engine executes while stopped" 's/wire eclk    = ce \& (run | step_pend) \& ~erst; /wire eclk    = ce \& ~erst; /'
-wrong "LATE can never rise" "s/chain <= ~brk \& (sync | chain);/chain <= 1'b0;/"
-wrong "a wait does not end a chain" 's/chain <= ~brk \& (sync | chain);/chain <= sync | chain;/'
-wrong "C changes on a clock without an instruction" 's/            c     <= c_n;//; s/          stale <= ~reload \& (stale | tz);/          stale <= ~reload \& (stale | tz); c <= c_n;/'
-wrong "the word a load asked for is executed as an instruction" 's/wire hold    = hmem | bub; /wire hold    = hmem; /'
-wrong "the timer stops while the host uses the memory" 's/        if (eclk) begin/        if (eclk \& ~hmem) begin/'
-wrong "the fraction of the period is ignored" "s/t_p ? p + {15'd0, acc_n\[8\]}/t_p ? p/"
-wrong "the fraction carries one reload late" 's/          if (t_p) acc <= acc_n\[7:0\];/          if (exec) acc <= acc_n[7:0];/'
-wrong "a store writes one clock late" 's/assign m_we   = mem_x \& ir\[10\];/assign m_we   = bub \& ir[10];/'
-wrong "a loaded word lands in the address register" 's/if (mem_x \& ~ir\[10\]) ldd <= rdi;/if (mem_x \& ~ir[10]) ldd <= rsi;/'
-wrong "a conditional branch can leave its page" 's/    tgt = {pc\[8\], ir\[7:0\]}; /    tgt = {ir[8], ir[7:0]}; /'
-wrong "take waits for the host instead of the engine before it" 's/f_push ? rx_nf : f_up ? up_ne : tx_ne;/f_push ? rx_nf : tx_ne;/'
-wrong "ret returns to the call instead of the instruction after it" 's/link <= pc1;/link <= pc;/'
+echo "== the proof is strong enough: wrong engines must fail"
+python3 wrong.py engine
 fi
 
-if [ "$PART" != engine ]; then
+if [ "$PART" = all ] || [ "$PART" = host ]; then
+echo "== host port: a FIFO read against the next engine's take (formal/fv_fifo_read.v), for all SPI sequences, forever"
+host "" build/fv_fifo_read.smt2
+smt -s $S -t 6 build/fv_fifo_read.smt2
+smt -s $S -i -t 2 build/fv_fifo_read.smt2
+echo "the first 300 clocks from reset, again, with ABC:"
+out=$(aig ""); echo "  $out"
+echo "$out" | grep -q "No output asserted in 300 frames" || { echo "ABC disagrees"; exit 1; }
+echo "each situation is reachable from reset (asserted not to happen; the assertion has to fail):"
+for K in 0 1 2 3 4; do
+  out=$(aig "-DFV_REACH=$K"); echo "  $K: $out"
+  echo "$out" | grep -q "reached in frame" || { echo "situation $K was not reached"; exit 1; }
+done
+
+echo "== the proof is strong enough: wrong host ports and units must fail"
+python3 wrong.py host
+fi
+
+if [ "$PART" = all ] || [ "$PART" = firmware ]; then
 echo "== firmware: uart_tx sends any two bytes as exact 8N1 frames, on time"
 python3 gen_rom.py ../fw/uart_tx.s > build/uart_tx_rom.vh
 for P in ${PERIODS:-1 2}; do          # each extra period costs minutes with z3; add more with PERIODS="1 2 3"

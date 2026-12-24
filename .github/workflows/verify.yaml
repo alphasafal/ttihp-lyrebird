@@ -13,12 +13,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [engine, firmware]
+        part: [engine, host, firmware]
     steps:
       - uses: actions/checkout@v7
-      - name: Install Yosys and Z3
-        run: sudo apt-get update && sudo apt-get install -y yosys z3
-      - name: Proofs (engine timing rules, wrong engines, UART firmware, planted bugs)
+      - name: Install Yosys (with its ABC) and Z3
+        run: sudo apt-get update && sudo apt-get install -y yosys yosys-abc z3
+      - name: Proofs (the engine against its reference, the host port's FIFO read, UART firmware; wrong hardware and planted bugs must fail)
         shell: bash
         run: |
           set -o pipefail

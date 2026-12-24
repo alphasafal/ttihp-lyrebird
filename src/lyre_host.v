@@ -22,12 +22,14 @@ module lyre_host (
     output wire        miso,
     output wire        wr,      // one clock: write wdata to {space, addr}
     output wire        pop,     // one clock: a register read with bit 15 set was read to its last bit
+    output wire        claim,   // the word being read is shown to the host and not yet removed
     output reg         space,
     output reg         bcast,
     output reg         mrd,     // one clock: read the memory word at addr (it is needed a few clocks later)
     output reg  [10:0] addr,
     output wire [15:0] wdata,
-    input  wire [15:0] rdata
+    input  wire [15:0] rdata,
+    output wire [43:0] dbg      // the port's own state, for formal/fv_fifo_read.v (unused in the layout)
 );
   reg        sck_d, wmode, ld, vld;
   reg [1:0]  ph;                // 0 command, 1 address, 2 data
@@ -51,7 +53,11 @@ module lyre_host (
   assign wdata = {sin[14:0], mosi};
   assign wr    = rise & data & wmode & last16;
   assign pop   = commit & vld & space;
+  // From the falling edge that shows the host a byte until the rising edge that removes it
+  // (or the end of the frame), that byte is the host's: nobody else may take it meanwhile.
+  assign claim = ~csn & data & ~wmode & space & (ld ? fall : vld);
   assign miso  = ~csn & sout[15];
+  assign dbg   = {sck_d, ph, bc, wmode, ld, vld, ahi, sin, sout};
 
   always @(posedge clk or negedge rst_n)
     if (!rst_n) begin

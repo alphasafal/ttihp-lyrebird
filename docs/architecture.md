@@ -104,7 +104,8 @@ FIFO); executing it reloads `T = PERIOD`. So:
 
 **Fractional periods.** `FRAC` adds a fraction of a clock to the period, in steps of 1/256:
 each pinned instruction adds `FRAC` to an 8-bit accumulator, and on overflow that one period
-is a clock longer. The long-run period is exactly `PERIOD + 1 + FRAC/256` clocks and no edge
+is a clock longer (except at `PERIOD` = 0xFFFF, the longest the 16-bit timer can count, which
+stays 65,536 clocks). The long-run period is exactly `PERIOD + 1 + FRAC/256` clocks and no edge
 is more than one clock from where an ideal clock of that rate would put it. This is what
 makes rates that do not divide the chip clock usable: low-speed USB at 40 MHz is 26.67
 clocks per bit (`PERIOD` 25, `FRAC` 171).
@@ -218,7 +219,10 @@ host 512 words per engine instead of a 16-byte FIFO: `fw/eth_tx.s` takes its fra
 
 **Register space.** Addresses do not auto-increment, so one frame can stream many bytes into
 or out of a FIFO. A FIFO read pops the byte only when the host clocks the last bit of its
-16-bit word; a frame abandoned part-way through a word leaves the byte in the FIFO. On one
+16-bit word; a frame abandoned part-way through a word leaves the byte in the FIFO. From the
+falling SCK edge that puts the word's first bit on MISO until then, that byte is reserved for
+the host: the next engine's `take` finds the FIFO empty for that long, so the host and an
+engine that both read one FIFO never get the same byte and none is lost. On one
 clock, a full FIFO that is popped does not also accept a push, and a byte pushed into an
 empty FIFO cannot be popped on that same clock: either side simply sees the FIFO's state as
 of the previous clock.
@@ -282,13 +286,16 @@ address, and the address has to be at the memory before the next edge.
 * The memory macros are IHP's and have not been used on a Tiny Tapeout shuttle before this
   one; Tiny Tapeout's own example for them says so. Their power connection follows that
   example.
-* A load or store takes two clocks, and a host access to a memory takes two clocks from its
-  engine. Code between two `@` has to allow for both.
+* A load or store takes two clocks (one engine clock on a prescaled engine), and a host
+  access to a memory takes two clocks from its engine. Code between two `@` has to allow for
+  both.
 * The host FIFOs are 16 bytes deep and the host port moves at most one byte per 128 clocks.
   A byte written to a full FIFO is lost, and so is one a non-blocking `push` finds no room
   for; both set a bit in `FSTAT`. There is no interrupt: the host polls.
-* `take` reaches only the engine before this one, and a byte goes to whoever removes it
-  first, the host or the next engine.
+* `take` reaches only the engine before this one, and a byte goes to whoever asks first, the
+  host or the next engine. While the host reads a byte of a FIFO (16 SCK periods), the next
+  engine cannot take from that FIFO.
+* The fraction of the period does nothing at `PERIOD` = 0xFFFF.
 * Edges shorter than one engine clock, or that occur while the engine runs other
   instructions, are not seen. While an engine is stopped its edge history is frozen, so a
   pin that changed in the meantime looks like an edge to the first `wait` after restart.

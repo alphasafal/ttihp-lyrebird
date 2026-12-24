@@ -176,6 +176,42 @@ def main():
     assert ly.can_dropped() == (1, 0) and not any(ly.status(e)["late"] for e in range(3))
     print("driver: CAN at 250 kbit/s received and acknowledged through can_receiver() and can_read()")
 
+    # 6. First power-up (docs/bringup.md): the memory test and the self-test that needs no wires.
+    #    The memory test has to find faults, so three are planted in the model's memories.
+    b = Bench()
+    host = Host(b, sck_hz=5_000_000, overhead_us=0, clk=clk)    # SCK = clk/8: the test is long enough as it is
+    host.tick(200)
+    ly = driver(host).Lyrebird(clock_hz=clk, fpga=True)
+    assert ly.memtest(engines=(1,)) == {} and ly.memtest(quick=True) == {}      # all four patterns on one engine; the address pattern on all
+    class Faulty(list):
+        """A memory with a fault. stuck: (word, bit) reads as 1; short: address bit that is
+        ignored on writes; leak: every write also lands in this other memory."""
+        stuck = short = leak = None
+        def __getitem__(s, a):
+            v = list.__getitem__(s, a)
+            return v | 1 << s.stuck[1] if s.stuck and a == s.stuck[0] else v
+        def __setitem__(s, a, v):
+            list.__setitem__(s, a, v)
+            if s.short is not None:
+                list.__setitem__(s, a & ~(1 << s.short), v)
+            if s.leak is not None:
+                list.__setitem__(s.leak, a, v)
+    for e, fault in ((2, dict(stuck=(300, 7))), (1, dict(short=6)), (3, dict(leak=0))):
+        good = b.chip.u[e].mem
+        bad = Faulty(good)
+        for k, v in fault.items():
+            setattr(bad, k, b.chip.u[v].mem if k == "leak" else v)
+        b.chip.u[e].mem = bad
+        found = ly.memtest(quick=True)                          # the address pattern alone finds each of them
+        assert found and (e in found or fault.get("leak") in found), (e, fault, found)
+        b.chip.u[e].mem = good
+    assert ly.memtest(quick=True) == {}
+    tx, rx = (assemble((ROOT / "fw" / f"{n}.s").read_text())[0] for n in ("uart_tx", "uart_rx"))
+    assert ly.selftest(tx, rx) == b"Lyrebird\x00\xff\x55\xaa"
+    assert not any(ly.status(e)["late"] for e in range(2)) and ly.overflow(1) == (False, False)
+    print("driver: memory test passes, finds a stuck bit, a shorted address line and a write that lands in two memories;"
+          " UART self-test inside the chip, no wires")
+
 
 if __name__ == "__main__":
     main()

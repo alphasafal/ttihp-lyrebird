@@ -5,6 +5,11 @@ from .isa import OP, OPS, MISC, JMP, ALU, SRC, EVT, SACT, AW, MEM, PAGE
 class AsmError(Exception):
     pass
 
+class Image(list):
+    """The words of a program, and which of them are data: the addresses of its `.word`s and
+    of the gaps `.org` left. The deadline analysis does not read data as instructions."""
+    data = frozenset()
+
 _BIN = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
         ast.FloorDiv: operator.floordiv, ast.LShift: operator.lshift, ast.RShift: operator.rshift,
         ast.BitAnd: operator.and_, ast.BitOr: operator.or_, ast.BitXor: operator.xor}
@@ -161,15 +166,24 @@ def assemble(text, base=0, sym=None):
                     raise AsmError(f".org {to} is behind the current address {pc}")
                 lines += [(no, False, ".word", ["0"], k) for k in range(pc, to)]
                 pc = to; continue
+            if mn == ".word":                    # one word for every value
+                if not a or sync:
+                    raise AsmError("'.word' takes one or more values" if not a else "'.word' is data: it cannot be pinned")
+                lines += [(no, False, mn, [x], pc + k) for k, x in enumerate(a)]
+                pc += len(a); continue
             lines.append((no, sync, mn, a, pc))
             pc += 2 if mn == "ldw" else 1
         except AsmError as e:
             raise AsmError(f"line {no}: {e}") from None
-    words = []
+    words = Image()
+    words.data = frozenset(at for _, _, mn, _, at in lines if mn == ".word")
     for no, sync, mn, a, at in lines:
         try:
             if mn == ".word":
-                words.append(_eval(a[0], sym) & 0xFFFF); continue
+                v = _eval(a[0], sym)
+                if not -0x8000 <= v <= 0xFFFF:
+                    raise AsmError(f"value {v} does not fit a 16-bit word")
+                words.append(v & 0xFFFF); continue
             for i, (op, body) in enumerate(_encode(mn, a, lambda t: _eval(t, sym), at)):
                 words.append((sync and i == 0) << 15 | OP[op] << 11 | body)
         except AsmError as e:
@@ -180,10 +194,13 @@ def assemble(text, base=0, sym=None):
 
 def link(sources):
     """Place several programs back to back. sources: {name: text}. Returns (image, {name: entry})."""
-    image, entry = [], {}
+    image, entry, data = Image(), {}, set()
     for name, text in sources.items():
         entry[name] = len(image)
-        image += assemble(text, base=len(image))[0]
+        words = assemble(text, base=len(image))[0]
+        data |= words.data
+        image += words
+    image.data = frozenset(data)
     return image, entry
 
 # ---------------------------------------------------------------- disassembler
@@ -253,12 +270,12 @@ def min_period(words, base=0, through_fifo=False):
     when the analysis cannot bound a path: a loop with no '@', wait or blocking FIFO access
     (it does not count loop iterations, so a short djnz loop also gives None).
     Being reached in time is all it promises: see pinned_blocking()."""
-    n, memo = len(words), {}
+    n, memo, data = len(words), {}, getattr(words, "data", ())
     INF = float("inf")
-    rets = [base + i + 1 for i, w in enumerate(words) if w >> 9 & 0x3F == OP["JMP"] << 2 | 1]
+    rets = [base + i + 1 for i, w in enumerate(words) if w >> 9 & 0x3F == OP["JMP"] << 2 | 1 and base + i not in data]
     def cost(j, stack):
         """Most clocks of non-sync instructions from j up to the next '@' (-1: chain ends)."""
-        if not 0 <= j - base < n: return -1
+        if not 0 <= j - base < n or j in data: return -1
         w = words[j - base]
         if w >> 15: return 0
         nxt = _succ(j, w, rets)
@@ -271,7 +288,7 @@ def min_period(words, base=0, through_fifo=False):
         return memo[j]
     worst, at = 0, None
     for i, w in enumerate(words):
-        if w >> 15 and not _breaks(w):
+        if w >> 15 and not _breaks(w) and base + i not in data:
             nxt = _succ(base + i, w, rets)
             c = INF if nxt is None else max((cost(k, frozenset()) for k in nxt), default=-1)
             if c >= 0: c += _clocks(w) - 1                           # the second clock of a pinned ldm/stm
@@ -288,37 +305,85 @@ def unchecked(words, base=0):
       that '@' runs after the wait's own clock and the instructions in between, not on the
       tick, and reloads the timer there, so the spacing is PERIOD + 2 plus those instructions.
       (A pinned wait is itself the '@' that restarts the timer: it changes no spacing.)"""
-    notes, n = [], len(words)
-    if not any(w >> 15 for w in words):
+    notes, n, data = [], len(words), getattr(words, "data", ())
+    code = [(base + i, w) for i, w in enumerate(words) if base + i not in data]
+    if not any(w >> 15 for _, w in code):
         return ["no '@' instruction: nothing in this program is timed by the bit clock"]
     plain, across = min_period(words, base)[0], min_period(words, base, True)
     if across[0] != plain:
-        fifos = [base + i for i, w in enumerate(words) if _fifo_blocks(w)]
+        fifos = [j for j, w in code if _fifo_blocks(w)]
         notes.append(f"a blocking pull/push (at {', '.join(map(str, fifos))}) sits between '@' instructions: the bit grid "
                      + ("cannot be bounded across it" if across[0] is None else
                         f"continues across it only if the FIFO is ready and PERIOD >= {across[0]}")
                      + "; LATE does not report a slip there")
-    def gap(j, seen):
-        """Fewest instructions from j to the next '@' (None: none follows)."""
-        if not 0 <= j - base < n or j in seen: return None
-        w = words[j - base]
-        if w >> 15: return 0
-        sub = [g for k in (_succ(j, w) or []) if (g := gap(k, seen | {j})) is not None]
-        return min(sub) + _clocks(w) if sub else None
-    for i, w in enumerate(words):
-        if w >> 11 & 15 == OP["WAIT"] and 4 in (w >> 7 & 7, w >> 2 & 7):
-            g = [x for k in (_succ(base + i, w) or []) if (x := gap(k, frozenset())) is not None]
-            if g and not w >> 15:
-                notes.append(f"the wait at {base + i} can end on the tick; the next '@' then runs {min(g) + 1} clock"
-                             f"{'s' * (min(g) > 0)} after the tick and restarts the timer there: spacing PERIOD + {min(g) + 2},"
+    def gap(start):
+        """Fewest clocks of instructions from any of `start` to the next '@' (None: none follows).
+        A shortest path: the graph is walked once, nearest first."""
+        todo, best = [(0, j) for j in start], {}
+        while todo:
+            d, j = min(todo)
+            todo.remove((d, j))
+            if not 0 <= j - base < n or j in data or best.get(j, d + 1) <= d: continue
+            best[j] = d
+            w = words[j - base]
+            if w >> 15: return d
+            todo += [(d + _clocks(w), k) for k in (_succ(j, w) or [])]
+        return None
+    for j, w in code:
+        if w >> 11 & 15 == OP["WAIT"] and 4 in (w >> 7 & 7, w >> 2 & 7) and not w >> 15:
+            g = gap(_succ(j, w) or [])
+            if g is not None:
+                notes.append(f"the wait at {j} can end on the tick; the next '@' then runs {g + 1} clock"
+                             f"{'s' * (g > 0)} after the tick and restarts the timer there: spacing PERIOD + {g + 2},"
                              " not PERIOD + 1")
     return notes
+
+def input_reach(words, base=0):
+    """How fast the inputs may change that a program waits for.
+
+    A `wait` sees an edge only on the clock of the edge, and a level only while it lasts.
+    While the program does something else an edge goes by, or a short pulse comes and goes;
+    the next `wait` then waits for the one after, and no flag says so: this is how a receiver
+    fails silently when its input is too fast. For every wait that looks at an input slot this
+    gives the longest stretch of instructions from that wait to the next wait of any kind.
+
+    Returns [(address, clocks, hazards)]. clocks: what the next wait waits for is seen if it
+    comes, or still lasts, that many clocks after this wait ended; None when a loop without a
+    wait makes the stretch unbounded. hazards: what can make it longer than the count: "tick" (an '@' on
+    the way waits for the bit clock: how long depends on PERIOD), "fifo" (a blocking
+    pull/take/push on the way waits for the host or the next engine: any time at all)."""
+    n, data, memo = len(words), getattr(words, "data", ()), {}
+    rets = [base + i + 1 for i, w in enumerate(words) if w >> 9 & 0x3F == OP["JMP"] << 2 | 1 and base + i not in data]
+    INF = float("inf")
+    def away(j, stack):
+        if not 0 <= j - base < n or j in data: return 0, frozenset()
+        w = words[j - base]
+        if w >> 11 & 15 == OP["WAIT"]: return 0, frozenset()
+        if j in stack: return INF, frozenset()
+        if j not in memo:
+            nxt = _succ(j, w, rets)
+            if nxt is None: memo[j] = (INF, frozenset())                # jmpr: target unknown
+            else:
+                sub = [away(k, stack | {j}) for k in nxt] or [(0, frozenset())]
+                h = frozenset().union(*(s[1] for s in sub)) | ({"tick"} if w >> 15 else set()) | ({"fifo"} if _fifo_blocks(w) else set())
+                memo[j] = (max(s[0] for s in sub) + _clocks(w), h)
+        return memo[j]
+    out = []
+    for i, w in enumerate(words):
+        if w >> 11 & 15 == OP["WAIT"] and base + i not in data and (w >> 7 & 7 < 4 or w >> 2 & 7 < 4):
+            sub = [away(k, frozenset()) for k in _succ(base + i, w, rets)]
+            c = max(s[0] for s in sub)
+            out.append((base + i, None if c == INF else c + 1, sorted(frozenset().union(*(s[1] for s in sub)))))
+    return out
 
 def pinned_blocking(words, base=0):
     """Addresses of '@' instructions that also wait for the outside world (wait, blocking
     pull/push). They run late, and inside a chain raise LATE, if what they wait for is not
     ready at their tick, whatever PERIOD is."""
-    return [base + i for i, w in enumerate(words) if w >> 15 and _breaks(w) and w >> 11 & 15 != OP["MISC"]]
+    data = getattr(words, "data", ())
+    return [base + i for i, w in enumerate(words)
+            if w >> 15 and _breaks(w) and w >> 11 & 15 != OP["MISC"] and base + i not in data]
 
 def listing(words, base=0):
-    return "\n".join(f"{base + i:3d}  {w:04x}  {disasm(w)}" for i, w in enumerate(words))
+    data = getattr(words, "data", ())
+    return "\n".join(f"{base + i:3d}  {w:04x}  {'.word ' + hex(w) if base + i in data else disasm(w)}" for i, w in enumerate(words))

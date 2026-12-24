@@ -1177,6 +1177,14 @@ async def test_usb_device(dut):
         pk = await bridge(host.in_)(5, 1)
         assert (pk.name, pk.payload) == (want, bytes(keys))
     assert (await bridge(host.in_)(6, 0)) is None                # another device's address
+    # another device on the hub: the host misses our report, talks to that device and
+    # acknowledges its data; that ACK is not ours, and the report comes again
+    await env.push(1, *range(1, 9))
+    first = await bridge(host.in_)(5, 1, False)
+    await bridge(host.other)(9)
+    again = await bridge(host.in_)(5, 1)
+    assert (first.name, first.payload) == (again.name, again.payload) == ("DATA0", bytes(range(1, 9)))
+    assert await bridge(host.control_in)(5, 0x80, 8, 0, 0, 1) == b"\x01"      # GET_CONFIGURATION
     assert (await env.rd(R_FLAGS))[0] >> 6 & 1                   # configured
     assert not port.errors and not env.pads.clash and max(host.turnaround) < 3
     assert max(p.grid for p in port.packets) <= 1.0

@@ -4,7 +4,8 @@
 ;                                             21 -> Fast mode, 359 kHz.
 ;   SCL low lasts two ticks. SCL high lasts two ticks counted from the moment SCL is seen
 ;   high (so a target that stretches the clock still gets a full high phase). START hold,
-;   repeated-START setup and STOP setup are two ticks each.
+;   repeated-START setup and STOP setup are two ticks each. SDA never moves sooner than one
+;   tick after SCL fell (the bus needs 300 ns there, for the fall of SCL).
 ;   host command byte: bit0 START first, bit1 no data phase, bit2 READ,
 ;                      bit3 NAK the byte just read, bit4 STOP afterwards
 ;     write: push cmd, push data -> pop 0 (acked) or 1 (not acked)
@@ -52,13 +53,14 @@ rbit: @ nop
         djnz  r1, rbit
         shr   r3              ; C = NAK?
         jc    rack
-        clr   0               ; acknowledge: hold SDA low for one clock
+      @ clr   0               ; acknowledge: SDA low a quarter bit after SCL fell, for one clock
+        jmp   rhi
 rack: @ nop
-      @ set   1
+rhi:  @ set   1
         wait  in1.hi
         tld   r2
       @ clr   1
-        set   0
+      @ set   0               ; ... and released a quarter bit after SCL fell again
         push  r0
         jmp   rdone
 skip:   shr   r3

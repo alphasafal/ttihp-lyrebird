@@ -19,8 +19,10 @@
 rx:     ldi   r1, 8
 idle:   wait  in0.lo                 ; D- goes low: a packet starts (K), or SE0
         jhi   in2, mine
-        nop                          ; by now D+ has gone high if this is K
-        jlo   in1, se0
+        ldi   r2, 10                 ; if this is K, D+ goes high too: the two edges need not come
+        tld   r2                     ; together (slow edges, two pads, two synchronisers), so it
+        wait  in1.hi, tick.hi        ; has 10 clocks more (250 ns)
+        jc    se0
 hunt:   tld   r1                     ; SYNC: follow its edges ...
       @ nop                          ; (the middle of the bit)
         jhi   in1, hk

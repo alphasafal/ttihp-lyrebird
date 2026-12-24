@@ -31,6 +31,11 @@ jobs:
       - name: Broken firmware has to fail its tests
         run: python3 test/break_fw.py
 
+      - name: Outside judges (the sigrok project's decoders read the waveforms)
+        run: |
+          sudo apt-get install -y sigrok-cli
+          python3 test/judge.py
+
       - name: Protocols written after the hardware freeze (golden model)
         run: python3 after_freeze/check.py
 

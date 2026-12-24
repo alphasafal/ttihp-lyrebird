@@ -183,7 +183,7 @@ class Lyrebird:
         assert n - at >= 14, "too few clocks after the sample point for the acknowledge"
         s.reset()
         s.load(image)                                             # the same image in every engine
-        s.mem_wr(0, 3, at - 3)                                    # where in the bit to sample
+        s.mem_wr(0, 3, at - 5)                                    # where in the bit to sample
         s.mem_wr(2, 4, n - at - 14)                               # when the acknowledge starts
         s.engine(2, entry=2, period=n - 1, ins=(24, 25, 26, 28), od=int(rx == tx), oinit=1, pins={tx: 0})
         s.engine(1, entry=1, ins=(24, 25, 26, 0))                 # flags 0, 1, 2 (and 4 above)
@@ -210,6 +210,48 @@ class Lyrebird:
         """Frames seen on the bus and not acknowledged: (wrong CRC or a dominant bit after it,
         broken off by six equal bits or a start bit that did not last). 16-bit counters."""
         return tuple(s.mem_rd(2, 5, 2))
+
+    # ---- first power-up: is the chip alive, are its memories good (docs/bringup.md)
+    def memtest(s, engines=(0, 1, 2, 3), quick=False):
+        """Test the memories through the host port, with every engine in reset. For each
+        engine: four patterns over all 512 words (all zeros, all ones, 0xAAAA/0x5555 on
+        alternating words, and each word's own address with the engine number above it, which
+        finds address bits that are stuck or shorted, and a write that lands in two engines).
+        Returns {engine: [(word, written, read), ...]} with up to eight entries per bad engine;
+        an empty dict means every word of every engine tested read back what was written.
+        quick=True tests the address pattern only. The memories are IHP's 512x16 macros and
+        this is their first use on a Tiny Tapeout shuttle: run this before anything else."""
+        s.reset()
+        n, bad = 512, {}
+        pats = [lambda e, a: 0, lambda e, a: 0xFFFF, lambda e, a: 0xAAAA if a & 1 else 0x5555][:0 if quick else 3]
+        pats.append(lambda e, a: (e << 9 | a) ^ (0xA000 if a & 0x100 else 0))
+        for pat in pats:
+            for e in engines:
+                for i in range(0, n, 64):
+                    s.mem_wr(e, i, *[pat(e, a) for a in range(i, i + 64)])
+            for e in engines:                                  # read after every engine is written: a write must stay where it was put
+                for i in range(0, n, 64):
+                    got = s.mem_rd(e, i, 64)
+                    for k, v in enumerate(got):
+                        if v != pat(e, i + k) and len(bad.setdefault(e, [])) < 8:
+                            bad[e].append((i + k, pat(e, i + k), v))
+        return bad
+
+    def selftest(s, tx_hex, rx_hex, data=b"Lyrebird\x00\xff\x55\xaa"):
+        """A UART inside the chip, with nothing connected: engine 0 sends on uo_out[4], engine 1
+        receives from that same pin (input sources 16 to 23 are the chip's own uo_out pins).
+        tx_hex, rx_hex: fw/uart_tx.s and fw/uart_rx.s assembled (lists of words). 16 clocks per
+        bit. Returns the bytes that came back; they must equal `data`. It exercises both
+        engines, both memories, both FIFOs each way, the bit timer and a pin."""
+        s.reset()
+        s.load(tx_hex, eng=0); s.load(rx_hex, eng=1)
+        s.engine(1, period=15, ins=(16 + 4, 0, 0, 0))
+        s.engine(0, period=15, oinit=1, pins={4: 0})
+        out = b""
+        for i in range(0, len(data), 8):
+            s.send(0, data[i:i + 8])
+            out += bytes(s.recv(1, len(data[i:i + 8])))
+        return out
 
     def status(s, e):
         c = s.rd(e << 4 | CTRL)

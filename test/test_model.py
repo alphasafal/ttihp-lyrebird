@@ -194,12 +194,13 @@ def test_i2c_wire_timing():
         b, tgt = i2c_bench(period, stretch)
         tm = I2cTiming(("uio", 6), ("uio", 7), 40e6, mode)
         b.models.append(tm)
-        r = [i2c(b, START, 0xA0), i2c(b, 0, 0x10), i2c(b, START, 0xA1), i2c(b, READ | NAK | STOP)]
-        b.tick(4000)
+        r = [i2c(b, START, 0xA0), i2c(b, 0, 0x10), i2c(b, START, 0xA1), i2c(b, READ), i2c(b, READ | NAK | STOP)]
+        b.tick(4000)                                    # (two bytes read: the controller acknowledges the first itself)
         r.append(i2c(b, START | STOP, 0x42 << 1))
         b.tick(4000)
-        assert r[:3] == [0, 0, 0] and r[4] == 1 and all(tm.seen.values())
+        assert r[:3] == [0, 0, 0] and r[5] == 1 and all(tm.seen.values())
         assert bool(tm.bad) == (period == 24), (period, mode, stretch, tm.bad[:3])
+        assert min(tm.seen["hd_dat"]) >= 0.3e-6 and {x[0] for x in tm.bad} <= {"low"}   # data moves a quarter bit after SCL falls
 
 def test_i2c_nack_on_wrong_address():
     b, tgt = i2c_bench()
@@ -627,7 +628,7 @@ def can_bench(n=80, tbit=None, at=0.7):
     b = Bench(node)
     b.load(img)                                                 # one image for all engines
     s = round(at * n)                                           # the sample point, in clocks
-    b.wr(maddr(0, 3), s - 3, space=SP_PROG)
+    b.wr(maddr(0, 3), s - 5, space=SP_PROG)
     b.wr(maddr(2, 4), n - s - 14, space=SP_PROG)
     setup(b, 2, 2, n - 1, ins=(FLAG(0), FLAG(1), FLAG(2), FLAG(4)), od=1, oinit=1, pins={11: 0})
     setup(b, 1, 1, 0, ins=(FLAG(0), FLAG(1), FLAG(2), 0))
@@ -696,6 +697,43 @@ def test_can_receiver_with_acknowledge():
     assert all(f["acked"] and (min(f["pulls"]), max(f["pulls"])) == (0, 79) for f in node.frames)
     can_clean(b, node, 80)
     assert b.mem(2, sym["nbad"], 2) == [0, 0]
+
+def test_can_receiver_with_spikes_and_after_an_error():
+    """Two things the review of December 24 found. A dominant spike of 25 ns inside a
+    recessive bit moved the bit clock all the way to the spike and cost the frame at about
+    half of the places it could fall; and a frame that started within a clock or two of the
+    moment the receiver had finished waiting out an error could be missed, because the
+    receiver waited for the edge and the edge was past (it now waits for the level; the sweep
+    below did not show a loss with the old program either, so it guards, it does not prove).
+    Here: spikes of one and two clocks at 13 places in a recessive bit, in four bits of the
+    frame that follow a recessive bit (after a dominant bit the receiver does not look for
+    edges until it has sampled again, so a spike there never mattered); and a frame at each of 160 distances, clock by clock, from 10 to 12 bits after a
+    broken one (11 is the least CAN allows, and where the receiver has just finished waiting)."""
+    n = 80
+    b, node, sym = can_bench(n)
+    want = []
+    wire = node.stuffed(node.fields(0x333, b"\xcc\x33"))
+    rec = [i for i in range(2, 30) if wire[i - 1:i + 1] == [1, 1]][:4]     # four recessive bits after a recessive bit
+    assert len(rec) == 4
+    for bit in rec:
+        for width in (1, 2):
+            for off in (0, 6, 12, 18, 24, 30, 36, 42, 48, 54, 63, 70, 77):     # not on the sender's own sample point
+                node.send(0x333, b"\xcc\x33", spikes=[(bit, off, width)])
+                want.append(can_expect(0x333, b"\xcc\x33"))
+    raw = can_run(b, node)
+    assert can_records(raw) == want and all(f["acked"] for f in node.frames)
+    assert all(0 <= min(f["pulls"]) and max(f["pulls"]) < n for f in node.frames)      # each acknowledge inside its slot
+    assert not any(u.late for u in b.chip.u)
+    # after a frame that broke off (six equal bits), the next frame at every phase
+    b, node, sym = can_bench(n)
+    late = [d for d in range(2 * n) if d >= n - 8]                # 11 bits less 8 clocks, and later: all of these must be received
+    for d in range(2 * n):
+        node.send(0x000, bytes(2), stuff_error=0, rest=10)
+        node.idle(d)
+        node.send(0x300 + d, bytes([d & 255]), gap=12)
+    got = [r[0] - 0x300 for r in can_records(can_run(b, node))]
+    assert [d for d in got if d in late] == late, sorted(set(late) - set(got))
+    assert not node.errors and not any(u.late for u in b.chip.u)
 
 def test_can_receiver_drops_what_is_wrong():
     """A wrong CRC, a dominant bit after the CRC, six equal bits, a start bit that does not last:
@@ -775,9 +813,9 @@ def test_can_to_uart_gateway_without_a_host():
     assert all(f["acked"] for f in node.frames)
     can_clean(b, node, 80)
 
-def usb_bench(tbit=80 / 3, jitter=0.0, seed=1):
+def usb_bench(tbit=80 / 3, jitter=0.0, seed=1, **lines):
     """fw/usb_*.s on the four engines, D- on uio[0] and D+ on uio[1], and a host on the bus."""
-    port = UsbPort(("uio", 0), ("uio", 1), tbit=tbit, jitter=jitter, seed=seed)
+    port = UsbPort(("uio", 0), ("uio", 1), tbit=tbit, jitter=jitter, seed=seed, **lines)
     b = Bench(port, pads=BusPads(pull=0xFD))                    # D- pulled up, D+ pulled down
     for e, name in enumerate(("usb_rx", "usb_dev", "usb_tx", "usb_crc")):
         b.load(assemble(FW(name))[0], eng=e)
@@ -818,8 +856,8 @@ def test_usb_low_speed_device_enumerates():
     usb_clean(b, port, host)
     # the manufacturer string is 16 bytes: two full packets, so an empty one has to end it
     assert [l for l in host.log if "IN 5.0" in l][-7:-4] == [
-        "IN 5.0: DATA1 1003530020004700 after 2.36 bit times", "IN 5.0: DATA0 7500700074006100 after 2.32 bit times",
-        "IN 5.0: DATA1  after 2.32 bit times"], host.log[-12:]
+        "IN 5.0: DATA1 1003530020004700 after 2.51 bit times", "IN 5.0: DATA0 7500700074006100 after 2.48 bit times",
+        "IN 5.0: DATA1  after 2.48 bit times"], host.log[-12:]
 
 def test_usb_device_reports_errors_and_reset():
     b, port, host = usb_bench()
@@ -851,7 +889,7 @@ def test_usb_device_reports_errors_and_reset():
     assert host.setup(5, bytes([0x80, 6, 0, 1, 0, 0, 18, 0]), corrupt=True) is None
     assert host.get_descriptor(1, length=18) == d["device"]
     # requests the device does not know: STALL; the next request works
-    for bm, req, value in ((0x80, 6, 0x0600), (0x80, 8, 0), (0x80, 6, 0x0303)):
+    for bm, req, value in ((0x80, 6, 0x0600), (0xA1, 3, 0), (0x80, 6, 0x0303)):   # no such descriptor; GET_PROTOCOL (not a boot device); no such string
         try:
             host.control_in(5, bm, req, value, 0, 10)
             raise AssertionError("no STALL")
@@ -869,6 +907,101 @@ def test_usb_device_reports_errors_and_reset():
     host.addr = 0
     assert host.get_descriptor(1, length=8) == d["device"][:8]
     usb_clean(b, port, host)
+
+def test_usb_device_standard_requests_and_another_device_on_the_hub():
+    """What chapter 9 of the specification asks of every device beyond enumeration, and what a
+    second low-speed device on the same hub does to this one. All of it was missing or wrong
+    until the review of December 24: fw/usb_dev.s took a stranger's ACK for its own, kept its
+    data toggle through SET_CONFIGURATION, refused GET_CONFIGURATION and HID GET_REPORT, and
+    accepted every request it did not know."""
+    b, port, host = usb_bench()
+    d = host.enumerate()                                       # ends with SET_CONFIGURATION(1)
+    cfg = lambda: host.control_in(5, 0x80, 8, 0, 0, 1)         # GET_CONFIGURATION
+    assert cfg() == b"\x01" and b.chip.flags >> 6 & 1
+    host.control_out(5, 0x00, 9, 0)                            # SET_CONFIGURATION(0): addressed, not configured
+    assert cfg() == b"\x00" and not b.chip.flags >> 6 & 1
+    for bm, req, value, index in ((0x00, 9, 7, 0),             # a configuration that does not exist
+                                  (0x00, 0x55, 0, 0), (0x00, 7, 0x0100, 0),   # no such request; SET_DESCRIPTOR
+                                  (0x00, 3, 1, 0), (0x00, 1, 1, 0),           # remote wake-up, set and cleared: there is none
+                                  (0x01, 11, 0, 0),                           # SET_INTERFACE: there is one setting
+                                  (0x02, 3, 0, 0x81)):                        # SET_FEATURE(ENDPOINT_HALT): not implemented, and it says so
+        try:
+            host.control_out(5, bm, req, value, index)
+            raise AssertionError(f"no STALL for request {req} to {bm:#04x}")
+        except Stall:
+            pass
+    assert cfg() == b"\x00"                                    # ... and none of them changed anything
+    host.control_out(5, 0x00, 9, 1)
+    assert cfg() == b"\x01" and b.chip.flags >> 6 & 1
+    assert host.control_in(5, 0x80, 8, 0, 0, 8) == b"\x01"     # asked for more than there is: still one byte
+    assert host.control_in(5, 0x81, 10, 0, 0, 1) == b"\x00"    # GET_INTERFACE
+    assert host.control_in(5, 0x81, 0, 0, 0, 2) == host.control_in(5, 0x82, 0, 0, 0x81, 2) == b"\0\0"   # GET_STATUS: interface, endpoint
+    assert host.control_in(5, 0xA1, 2, 0, 0, 1) == b"\x00"     # HID GET_IDLE
+
+    def report(k):
+        b.push(1, *k)
+        b.tick(60)
+        pk = host.in_(5, 1)
+        return pk.name, pk.payload
+    k1, k2, k3 = bytes([0, 0, 4, 0, 0, 0, 0, 0]), bytes(8), bytes([2, 0, 5, 6, 0, 0, 0, 0])
+    assert report(k1) == ("DATA0", k1)
+    assert host.control_in(5, 0xA1, 1, 0x0100, 0, 8) == k1     # HID GET_REPORT: the last report
+    # the data toggle of endpoint 1 starts again at DATA0 with SET_CONFIGURATION and with
+    # CLEAR_FEATURE(ENDPOINT_HALT) (USB 2.0, 9.1.1.5 and 9.4.5); otherwise the host drops a report
+    host.control_out(5, 0x00, 9, 1)
+    assert [report(k) for k in (k2, k3, k1)] == [("DATA0", k2), ("DATA1", k3), ("DATA0", k1)]
+    host.control_out(5, 0x02, 1, 0, 0x81)
+    assert [report(k) for k in (k2, k3)] == [("DATA0", k2), ("DATA1", k3)]
+
+    # Another device on the hub. The host does not get our report (so sends no ACK), then
+    # talks to the other device and acknowledges that device's data. That ACK is not ours: the
+    # report comes again, with the same PID, the next time we are asked.
+    b.push(1, *k1)
+    b.tick(60)
+    first = host.in_(5, 1, ack=False)
+    host.other(9)
+    again = host.in_(5, 1)
+    assert (first.name, first.payload) == (again.name, again.payload) == ("DATA0", k1)
+    assert report(k2) == ("DATA1", k2)
+    # The same in the middle of a control transfer: a descriptor in three packets, the ACK of
+    # the second lost and two strangers' transactions before it is asked for again.
+    assert host.setup(5, bytes([0x80, 6, 0, 1, 0, 0, 18, 0])).name == "ACK"
+    b.tick(200)
+    p1, p2 = host.in_(5, 0), host.in_(5, 0, ack=False)
+    host.other(9)
+    host.other(11, bytes(8), "DATA1")
+    p2b, p3 = host.in_(5, 0), host.in_(5, 0)
+    assert [p.name for p in (p1, p2, p2b, p3)] == ["DATA1", "DATA0", "DATA0", "DATA1"] and p2.payload == p2b.payload
+    assert p1.payload + p2.payload + p3.payload == d["device"]
+    assert host.out(5, 0, "DATA1").name == "ACK"               # the status stage
+    assert host.get_descriptor(2, length=9) == d["config"][:9]
+    usb_clean(b, port, host)
+    port.reset(600)                                            # a bus reset: no configuration any more
+    b.tick(2600)
+    assert host.control_in(0, 0x80, 8, 0, 0, 1) == b"\x00"
+
+def test_usb_device_when_the_two_lines_do_not_move_together():
+    """D- and D+ are two wires, two pads and two synchronisers, and low-speed edges take 75 to
+    300 ns: the two lines do not cross the receivers' thresholds on the same clock. Until the
+    review of December 24 the receiver gave D+ three clocks to follow D- at the start of a
+    packet and took anything later for an end-of-packet, so 100 ns of skew made the device
+    deaf; the host model moved both lines on the same clock and could not show it.
+    Here: D+ 6 clocks (150 ns) behind and ahead of D-; every rising edge, and every falling
+    edge, 8 clocks late; and 3 clocks of skew together with a host 1.5% off frequency or with
+    the full 75 ns of jitter on every edge."""
+    n = 80 / 3
+    for tbit, jitter, lines in ((n, 0, dict(skew=6)), (n, 0, dict(skew=-6)), (n, 0, dict(late_rise=8)), (n, 0, dict(late_rise=-8)),
+                                (n * 1.015, 2.0, dict(skew=-3)), (n * 0.985, 2.0, dict(skew=3)),
+                                (n, 3.0, dict(skew=3)), (n, 3.0, dict(skew=-3))):
+        b, port, host = usb_bench(tbit, jitter, seed=7, **lines)
+        usb_check_descriptors(host.enumerate())
+        for i, name in enumerate(("DATA0", "DATA1", "DATA0")):
+            k = bytes([i, 0, 4 + i, 5, 0, 0, 0, 0])
+            b.push(1, *k)
+            b.tick(60)
+            pk = host.in_(5, 1)
+            assert (pk.name, pk.payload) == (name, k), (lines, pk)
+        usb_clean(b, port, host)
 
 def test_usb_device_with_a_host_off_frequency_and_jittery():
     """A low-speed device must accept a host 1.5 % fast or slow and edges 75 ns (3 clocks) from
@@ -924,7 +1057,47 @@ def test_spacing_after_a_wait_that_ends_on_the_tick():
         assert {y - x for x, y in zip(seen, seen[1:])} == {40 + extra}
     assert not unchecked(assemble("a: @ wait in0.fall, tick.hi\n @ tgl 1\n jmp a")[0])      # a pinned wait is on the grid
 
-if __name__ == "__main__":
+def test_assembler_data_words():
+    """`.word` takes a list and checks its values; data is not read as instructions by the
+    deadline analysis; the search for the next '@' after a wait does not explode. (All four
+    were defects until the review of December 24: `.word 1, 2, 3` gave one word, `.word 70000`
+    was cut to 16 bits in silence, a table entry with bit 15 set counted as a pinned
+    instruction, and 24 branches after a wait took more than a minute to analyse.)"""
+    from lyre.asm import AsmError, pinned_blocking
+    words, sym = assemble("t: .word 1, 2, 3\n .word -1, 0xFFFF\nend: nop")
+    assert list(words) == [1, 2, 3, 0xFFFF, 0xFFFF, 0] and sym == {"t": 0, "end": 5} and words.data == {0, 1, 2, 3, 4}
+    for bad in (".word 70000", ".word -40000", ".word", "@ .word 1", ".word 1,"):
+        try:
+            assemble(bad)
+            raise AssertionError(f"accepted: {bad}")
+        except AsmError:
+            pass
+    code = "top: @ tgl 0\n nop\n @ tgl 0\n jmp top\n"
+    table = "t: .word 0x8404, 0xC8A0, 0xE800, 0xFFFF\n"       # as instructions: '@ pld', a pinned wait, a pinned push, ...
+    for src in (code + table, table.replace("t:", "jmp top\nt:") + code):
+        w = assemble(src)[0]
+        assert min_period(w)[0] == 1 and not unchecked(w) and not pinned_blocking(w), src
+    assert link({"a": "x: .word 5\n @ nop", "b": ".word 7, 8\n nop"})[0].data == {0, 2, 3}
+    many = "w: wait in0.fall, tick.hi\n" + "".join(f" jhi in1, l{i}\nl{i}: nop\n" for i in range(60)) + " @ tgl 0\n jmp w"
+    (note,) = unchecked(assemble(many)[0])
+    assert "spacing PERIOD + 122" in note
+
+def test_assembler_says_how_fast_inputs_may_change():
+    """A wait sees an edge only on its clock, so a receiver whose input is too fast loses bits
+    and no flag says so (the review of December 24 showed it with fw/spi_target.s: wrong bytes
+    at a 6-clock half period, LATE and FSTAT both clear). The assembler now gives, for every
+    wait on an input, how long the program is away before it waits again."""
+    from lyre.asm import input_reach
+    w = assemble("top: wait in0.rise\n nop\n nop\n wait in1.lo\n push r0\n jmp top\nt: .word 0x4800")[0]
+    assert input_reach(w) == [(0, 3, []), (3, 3, ["fifo"])]
+    assert input_reach(assemble("a: wait in0.fall\nb: nop\n jmp b")[0]) == [(0, None, [])]      # a loop without a wait
+    assert input_reach(assemble("a: wait tick.hi\n @ tgl 0\n wait in2.hi, tick.hi\n @ tgl 0\n jmp a")[0]) == [(2, 3, ["tick"])]
+    # the SPI target: the tool says 9 clocks; test_spi_target shows it working at 8 and failing at 6
+    assert max(c for _, c, _ in input_reach(assemble(FW("spi_target"))[0])) == 9
+    for name in ("i2c_target", "ps2_rx", "two_line_rx", "usb_rx", "manchester_rx", "can_rx"):
+        assert input_reach(assemble(FW(name))[0]), name                 # each of them waits on inputs, and gets a figure
+
+if __name__ == "__main__":                       # python3 test/test_model.py [words]: the tests whose name has all the words
     for k, v in list(globals().items()):
-        if k.startswith("test_"):
-            v(); print("ok", k)
+        if k.startswith("test_") and all(w in k for w in sys.argv[1:]):
+            v(); print("ok", k, flush=True)

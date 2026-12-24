@@ -5,10 +5,12 @@
     tools/lyre-as fw/uart_tx.s -o tx.hex    also write one 16-bit hex word per line
     tools/lyre-as a.s b.s                   link several programs back to back
 """
-import argparse, sys
+import argparse, signal, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lyre.asm import assemble, listing, min_period, pinned_blocking, unchecked, AsmError
+from lyre.asm import assemble, listing, min_period, pinned_blocking, unchecked, input_reach, AsmError
+if hasattr(signal, "SIGPIPE"):
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)      # `lyre-as x.s | head` ends quietly
 from lyre.isa import MEM
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -26,7 +28,7 @@ for name in args.source:
     bound, at = min_period(words, base=len(image))
     print(f"; {name}: entry {len(image)}, {len(words)} words")
     print(listing(words, base=len(image)))
-    timed = any(w >> 15 for w in words)
+    timed = any(w >> 15 for i, w in enumerate(words) if len(image) + i not in words.data)
     if not timed:
         pass
     elif bound is None:
@@ -41,6 +43,20 @@ for name in args.source:
         print(f"; not checked: {note}")
     for a in pinned_blocking(words, base=len(image)):
         print(f"; deadlines: the '@' at {a} also waits for the outside world: it is late if that is not ready at its tick")
+    reach = input_reach(words, base=len(image))
+    known = [(c, a) for a, c, hz in reach if c is not None]
+    if known:
+        c, a = max(known)
+        print(f"; inputs: between two waits this program is away for at most {c} clocks (after the wait at {a}). An edge that"
+              f" comes sooner after the one before it, or a level that lasts less, is missed, and nothing reports it:"
+              f" the inputs it waits for may change every {c} clocks, {args.clock / c / 1e6:.3g} MHz at {args.clock / 1e6:g} MHz")
+    for what, text in ((None, "a loop without a wait follows: how long the program is away cannot be bounded"),
+                       ("tick", "an '@' on the way waits for the bit clock: the program is away for longer, by up to PERIOD"),
+                       ("fifo", "a blocking pull/take/push on the way waits for the host or the next engine: for that long"
+                                " the inputs are not looked at")):
+        at = [str(a) for a, c, hz in reach if (c is None if what is None else what in hz)]
+        if at:
+            print(f"; inputs: after the wait{'s' * (len(at) > 1)} at {', '.join(at)} {text}")
     image += words
 print(f"; total {len(image)} of {MEM} words")
 if args.output:

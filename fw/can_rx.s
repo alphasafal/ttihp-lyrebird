@@ -20,7 +20,7 @@
 ;   The image starts with the three entries and the two numbers that set the bit rate, so
 ;   that one image serves every rate: the host writes words 3 and 4 before it starts the
 ;   engines. For n clocks per bit and a sample point s clocks into the bit:
-;     word 3 = s - 3,  word 4 = n - s - 14,  bitl's PERIOD = n - 3,  frm's PERIOD = n - 1.
+;     word 3 = s - 5,  word 4 = n - s - 14,  bitl's PERIOD = n - 3,  frm's PERIOD = n - 1.
 ;   As assembled: 80 clocks per bit (500 kbit/s at 40 MHz), sampled at 70%. The acknowledge
 ;   needs n - s >= 14; at 40 clocks per bit (1 Mbit/s) that means sampling at 60%.
 ;
@@ -34,14 +34,17 @@
 ;          did not last).
 ;
 ;   Not done: error frames and overload frames are not sent (a frame with an error is simply
-;   not acknowledged), and nothing is transmitted except the acknowledge bit. A frame goes
+;   not acknowledged), and nothing is transmitted except the acknowledge bit. The bit clock
+;   moves all the way to every edge towards dominant that lasts three clocks or more: there
+;   is no limit on the jump (CAN's SJW), so a longer dominant pulse inside a recessive bit
+;   can cost the frame; shorter ones are ignored. A frame goes
 ;   to the host once it is acknowledged; an error in the seven bits that end the frame does
 ;   not take it back, so a frame its sender repeats for that reason arrives twice. With a
 ;   transceiver, output 0 goes to its TXD as a push-pull pin and in0 of bitl comes from RXD.
         jmp   bitl                   ; word 0
         jmp   crc                    ; word 1
         jmp   frm                    ; word 2
-sp:     .word 53                     ; word 3
+sp:     .word 51                     ; word 3
 ad:     .word 10                     ; word 4
 nbad:   .word 0                      ; word 5
 ncut:   .word 0                      ; word 6
@@ -56,8 +59,10 @@ i1:     wait  tick.hi
       @ tst   0
         jnc   integ
         djnz  r3, i1
-idle:   wait  in0.fall               ; a start of frame: its edge sets the bit clock
-        setf  2
+idle:   wait  in0.lo                 ; a start of frame: its edge sets the bit clock. (The level, not
+        setf  2                      ; the edge: one that came while the last sample was handed on counts.)
+        nop
+        jhi   in0, glitch            ; over within three clocks: a spike, not an edge
         tld   r1
       @ tst   0
         jc    glitch                 ; it did not last: not a start of frame
@@ -81,16 +86,20 @@ dom:    wait  tick.hi
 d2r:    ldi   r2, 4
         call  pub
 ; ---- the bus was recessive at the last sample point
-rec:    wait  in0.fall, tick.hi      ; an edge towards dominant moves the bit clock
+rec:    wait  in0.fall, tick.hi      ; an edge towards dominant moves the bit clock,
         jc    rs
+        nop
+        jhi   in0, rec               ; unless the bus is recessive again three clocks later: a spike
         tld   r1
 rs:   @ tst   0
         jlo   in2, tail
         jnc   r2d
         call  pub
         djnz  r2, rec
-        wait  in0.fall, tick.hi      ; five recessive bits: the dominant stuff bit brings an edge
+rst:    wait  in0.fall, tick.hi      ; five recessive bits: the dominant stuff bit brings an edge
         jc    rs2
+        nop
+        jhi   in0, rst
         tld   r1
 rs2:  @ tst   0
         jc    integ                  ; six recessive bits
@@ -105,6 +114,8 @@ tail:   call  pub
         ldi   r3, 2
 t1:     wait  in0.fall, tick.hi
         jc    t2
+        nop
+        jhi   in0, t1
         tld   r1
 t2:   @ tst   0
         djnz  r3, t1

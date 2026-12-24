@@ -32,7 +32,7 @@ memory of 512 words of its own that holds its program and its data.
 .equ NAME, expression        ; constant (integers, + - * // << >> & | ^ ~, earlier names)
 label:  mnemonic operands    ; free-running instruction
       @ mnemonic operands    ; pinned to the next timer tick
-        .word expression     ; raw 16-bit word (a constant, a table entry, a variable)
+        .word expr [, expr]  ; raw 16-bit words (constants, a table, a variable): -32768..65535 each
         .org  expression     ; continue at a later address; the words in between are 0
 ```
 
@@ -228,6 +228,45 @@ Behaviour the sections above leave open. The golden model defines it and the RTL
   anything in it). The model reads them as 0, which is `nop`; load every word a program can
   reach or read.
 * The timer and the edge history stand still while an engine is stopped.
+
+## Easy to get wrong
+
+Found by someone who wrote three programs from this document alone (the review of December
+24); none of it was said here before.
+
+* **Addresses above 127.** `addi r, n` takes -128..127, so `addi r1, table` fails to assemble
+  once the table is past word 127. Load the address (`ldi r, table` up to 255, `ldw` beyond)
+  and `add`.
+* **Measuring a time.** The timer only counts down, so a width is what is missing from a
+  known start value. A pulse on `in0`, in clocks (3 or more; with a prescaler, in engine
+  clocks):
+
+  ```
+          ldw   r1, 0xFFFF
+          wait  in0.rise
+          tld   r1              ; count down from 65535 from here
+          wait  in0.fall
+          trd   r0              ; what is left
+          not   r0              ; 65535 - that
+          addi  r0, 1           ; r0 = the width of the pulse
+  ```
+
+  (`fw/manchester_rx.s` and the receivers that follow a sender's clock use the same idea
+  with `thalf` and `tld`.) A width above 65,535 clocks needs a prescaler.
+* **A pin's value and its direction are two instructions.** `outm`/`set`/`clr` change values,
+  `dirm`/`drv`/`rel` directions; there is no instruction that does both, so releasing a
+  push-pull pin and changing its value takes two clocks. A line that is only ever pulled low
+  or let go should be an open-drain slot: then `set` and `clr` are the whole of it.
+* **A record of several bytes is not one thing.** `push` puts one byte into the FIFO and
+  waits for room for that one byte. A program cannot ask whether five bytes fit, so a host
+  that reads slowly sees a record arrive in pieces, and a program that must not block in
+  the middle of a record has to check `rxnf` before every byte and decide what to do with
+  the rest (`fw/can_rx.s` waits; `fw/uart_rx.s` drops and sets a flag).
+* **Inputs that are faster than the program.** A `wait` sees an edge only on the clock of
+  the edge. If the program is somewhere else, the edge is gone, the next `wait` waits for
+  the one after, and no flag is set: a receiver that is too slow for its input fails
+  silently. `tools/lyre-as` prints, for every program, how long it can be away between two
+  waits ("inputs: ... may change every N clocks"); keep the input slower than that.
 
 ## What blocks, and for how long
 

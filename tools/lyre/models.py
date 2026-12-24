@@ -664,16 +664,19 @@ class SwdTarget:
 class I2cTiming:
     """Measures I2C bus timing on the wires and records every interval shorter than the
     specification. `clk_hz` converts clocks to seconds; `mode` is "sm" (100 kHz) or "fm"
-    (400 kHz). Minimum times from the I2C-bus specification (NXP UM10204, table 10)."""
-    SPEC = {"sm": dict(hd_sta=4.0e-6, su_sta=4.7e-6, su_sto=4.0e-6, low=4.7e-6, high=4.0e-6, buf=4.7e-6),
-            "fm": dict(hd_sta=0.6e-6, su_sta=0.6e-6, su_sto=0.6e-6, low=1.3e-6, high=0.6e-6, buf=1.3e-6)}
+    (400 kHz). Minimum times from the I2C-bus specification (NXP UM10204, table 10).
+    hd_dat and su_dat are measured for the changes of SDA the chip itself makes while SCL is
+    low: from the fall of SCL to the change (the specification asks a device for 300 ns
+    there, to bridge the fall of SCL), and from the change to the rise of SCL."""
+    SPEC = {"sm": dict(hd_sta=4.0e-6, su_sta=4.7e-6, su_sto=4.0e-6, low=4.7e-6, high=4.0e-6, buf=4.7e-6, hd_dat=0.3e-6, su_dat=0.25e-6),
+            "fm": dict(hd_sta=0.6e-6, su_sta=0.6e-6, su_sto=0.6e-6, low=1.3e-6, high=0.6e-6, buf=1.3e-6, hd_dat=0.3e-6, su_dat=0.1e-6)}
 
     def __init__(s, scl, sda, clk_hz, mode):
         s.scl, s.sda, s.dt, s.spec = scl, sda, 1 / clk_hz, s.SPEC[mode]
         s.t = 0
         s.pscl = s.psda = 1
-        s.scl_rise = s.scl_fall = s.start = s.stop = None
-        s.started = False
+        s.scl_rise = s.scl_fall = s.start = s.stop = s.moved = None
+        s.started, s.pull = False, False
         s.seen, s.bad = {k: [] for k in s.spec}, []
 
     def _check(s, name, clocks):
@@ -684,7 +687,15 @@ class I2cTiming:
 
     def step(s, p):
         scl, sda = p.get(s.scl), p.get(s.sda)
+        pull = bool(p.driven(s.sda) and not p.out(s.sda))      # the chip holds SDA low
+        if pull != s.pull and not scl and not s.pscl and s.started and s.scl_fall is not None:
+            s._check("hd_dat", s.t - s.scl_fall)
+            s.moved = s.t
+        s.pull = pull
         if scl and not s.pscl:
+            if s.moved is not None and s.started:
+                s._check("su_dat", s.t - s.moved)
+            s.moved = None
             s.scl_rise = s.t
             if s.scl_fall is not None and s.started:
                 s._check("low", s.t - s.scl_fall)
@@ -797,22 +808,29 @@ class CanSender:
         return out
 
     def send(s, ident, data=b"", ext=False, rtr=False, dlc=None, bad_crc=False, stuff_error=None,
-             form_error=False, gap=0):
+             form_error=False, gap=0, spikes=(), rest=12):
         """Queue a frame. bad_crc: one CRC bit is wrong. stuff_error: stuff bit number
         `stuff_error` (0 = the first, -1 = the last) is sent with the wrong level, a sixth
         equal bit, and the frame stops there. form_error: the bit after the CRC is dominant.
-        gap: bits of idle bus after the three bits of intermission."""
+        gap: bits of idle bus after the three bits of intermission. rest: bits of idle bus
+        after a frame that broke off (11 are the least CAN allows). spikes: disturbances,
+        each (bit of the frame as sent, clocks into that bit, clocks it lasts): the bus is
+        dominant for that long whatever the frame says."""
         body = s.fields(ident, data, ext, rtr, dlc)
         c = s.crc(body) ^ (0x10 if bad_crc else 0)
         wire = s.stuffed(body + [c >> i & 1 for i in range(14, -1, -1)])
         n = len(wire)
         if stuff_error is not None:
             k = [i for i in range(5, n) if wire[i - 5:i] in ([0] * 5, [1] * 5)][stuff_error]
-            wire, n, gap = wire[:k] + [wire[k - 1]], None, max(gap, 12)
+            wire, n, gap = wire[:k] + [wire[k - 1]], None, max(gap, rest)
         else:                                       # CRC delimiter, ACK slot and its delimiter, end of frame, intermission
             wire = wire + [0 if form_error else 1] + [1] * 12
         s.queue.append(dict(ident=ident, data=bytes(data), ext=ext, rtr=rtr, wire=wire + [1] * gap, n=n,
-                            acked=None, pulls=[]))
+                            acked=None, pulls=[], spikes=tuple(spikes)))
+
+    def idle(s, clocks):
+        """Queue an idle bus for that many clocks (not a whole number of bits, if you like)."""
+        s.queue.append(dict(wire=[1] * clocks, n=None, acked=None, pulls=[], tbit=1))
 
     def glitch(s, clocks, gap=2):
         """Queue a dominant pulse of that many clocks on an idle bus, then `gap` idle bits."""
@@ -845,7 +863,8 @@ class CanSender:
             return s.step(p) if s.queue else None           # the next frame starts on this clock
         if k != s.k:
             s.k, s.at = k, int((k + s.sample) * tbit)
-            p.put(s.pin, f["wire"][k])
+        hit = any(b == k and 0 <= s.t - int(k * tbit) - o < w for b, o, w in f.get("spikes", ()))
+        p.put(s.pin, 0 if hit else f["wire"][k])
         if low:
             f["pulls"].append(s.t - ((f["n"] or 0) + 1) * tbit)
         if s.t == s.at and "ident" in f:

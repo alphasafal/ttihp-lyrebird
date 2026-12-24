@@ -71,10 +71,18 @@ class Packet:
 class UsbPort:
     """The host's port and its view of the bus. A model for Bench / the RTL test bench: step(p)
     once per clock. `dm`, `dp`: the two pins. The pads must be BusPads with D- pulled up and D+
-    pulled down (the resistors of a low-speed device and of the host)."""
-    def __init__(s, dm, dp, tbit=80 / 3, dev_tbit=80 / 3, jitter=0.0, seed=1):
+    pulled down (the resistors of a low-speed device and of the host).
+
+    The two lines need not move together. `skew`: every edge of D+ comes this many clocks
+    after the edge of D- it belongs to (negative: before), as with two paths of unequal
+    delay. `late_rise`: every rising edge, on either line, comes this many clocks late
+    (negative: every falling edge), as with slow edges and a receiver threshold that is not
+    in the middle: between two states both lines are then low, or both high, for that long."""
+    def __init__(s, dm, dp, tbit=80 / 3, dev_tbit=80 / 3, jitter=0.0, seed=1, skew=0, late_rise=0):
         import random
         s.dm, s.dp, s.tbit, s.dev_tbit, s.jitter = dm, dp, tbit, dev_tbit, jitter
+        s.skew, s.late_rise = skew, late_rise
+        s.lines, s.level = [], {}   # changes of one line still to come: [clock, pin, level]; the level last asked of a pin
         s.rnd = random.Random(seed)
         s.t = 0
         s.plan = []                 # (clock, state or None = let go), in order
@@ -85,7 +93,7 @@ class UsbPort:
 
     # ---- sending
     def busy(s):
-        return bool(s.plan)
+        return bool(s.plan or s.lines)
 
     def _edges(s, states, t0=None):
         """states: list of (state, bit times). Appends to the plan, starting at t0 or now + 2."""
@@ -125,10 +133,16 @@ class UsbPort:
     def step(s, p):
         while s.plan and s.plan[0][0] <= s.t:
             st = s.plan.pop(0)[1]
-            if st is None:
-                p.release(s.dm); p.release(s.dp)
-            else:
-                p.put(s.dm, LEVEL[st][0]); p.put(s.dp, LEVEL[st][1])
+            for pin, v, d in ((s.dm, None if st is None else LEVEL[st][0], max(0, -s.skew)),
+                              (s.dp, None if st is None else LEVEL[st][1], max(0, s.skew))):
+                was = s.level.get(pin)
+                if v is not None and v != (was if was is not None else pin == s.dm):   # an edge (a released line rests at J)
+                    d += max(0, s.late_rise) if v else max(0, -s.late_rise)
+                s.level[pin] = v
+                s.lines.append([s.t + (0 if v is None else d), pin, v])
+        for x in [x for x in s.lines if x[0] <= s.t]:
+            s.lines.remove(x)
+            p.release(x[1]) if x[2] is None else p.put(x[1], x[2])
         a, b = p.driven(s.dm), p.driven(s.dp)
         if a != b:
             s.errors.append((s.t, "the device drives only one of the two lines"))
@@ -295,6 +309,22 @@ class UsbHost:
             s._send(bytes([PID["ACK"]]))
         s._gap()
         return pk
+
+    def other(s, addr, payload=b"\x01\x02\x03", pid="DATA0", ack=True):
+        """An IN transaction with another low-speed device on the same hub, which this model
+        plays as well: the token, that device's data packet, the host's ACK. The device under
+        test sees all three and has to keep quiet."""
+        n = len(s.p.packets)
+        s._begin()
+        s._send(token("IN", addr, 1))
+        s._idle(3)
+        s._send(data(pid, payload))
+        if ack:
+            s._gap()
+            s._send(bytes([PID["ACK"]]))
+        s._gap()
+        s._idle(18)
+        assert len(s.p.packets) == n and not s.p.errors, "the device spoke during another device's transaction"
 
     def out(s, addr, ep, pid, payload=b""):
         s._begin()

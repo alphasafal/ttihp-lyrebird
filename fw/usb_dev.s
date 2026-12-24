@@ -15,6 +15,7 @@
 ; ---- variables (the order of neighbours matters where the code steps through them)
 tok0:   .word 0                  ; the 16 bits a token for us carries: address | endpoint << 7 | CRC5 << 11
 tok1:   .word 0                  ; ... for endpoint 1
+cfg:    .word 0                  ; the configuration the host has selected: 0 none, 1 the one there is
 stage:  .word 0                  ; the next DATA packet is ours: 1 after a SETUP token, 2 after an OUT token
 txst:   .word 0                  ; endpoint 0, IN: 0 nothing ready (NAK), 1 data or an empty packet, 2 STALL
 txptr:  .word 0                  ; where the next byte to send is
@@ -69,13 +70,6 @@ flush:  take  r0, nb             ; anything else, and whatever is left of a pack
         jc    flush
         jmp   main
 tobus:  jmp   busrst
-
-tokw:   take  r0, nb             ; r0 = the 16 bits after a token's PID; r1 -> tok0
-        take  r2, nb
-        swap  r2
-        or    r0, r2
-        ldi   r1, tok0
-        ret
 
 ; ---- IN: the host asks for data
 t_in:   call  tokw
@@ -226,7 +220,8 @@ hostb:  ldi   r1, rptn
         stm   r2, [r1]
         jmp   main
 
-; ---- descriptors: wValue of GET_DESCRIPTOR (type << 8 | index), address, length; one byte per word
+; ---- what the host can ask for: a key, where it is, how long it is; one byte per word.
+; Descriptors under wValue of GET_DESCRIPTOR (type << 8 | index), other data under bRequest.
 dtab:   .word 0x0100
         .word ddev
         .word 18
@@ -248,6 +243,18 @@ dtab:   .word 0x0100
         .word 0x0302
         .word dprod
         .word 18
+        .word 8                  ; GET_CONFIGURATION
+        .word cfg
+        .word 1
+        .word 10                 ; GET_INTERFACE: there is only setting 0
+        .word zeros
+        .word 1
+        .word 1                  ; HID GET_REPORT: the last report
+        .word rpt
+        .word 8
+        .word 2                  ; HID GET_IDLE: 0, a report only when one is pushed
+        .word zeros
+        .word 1
         .word 0
 ddev:   .word 0x12            ; device: USB 1.1, 8-byte endpoint 0, 1209:0001 (pid.codes test ID), strings 1 and 2
         .word 0x01
@@ -277,12 +284,10 @@ dlang:  .word 0x04            ; string 0: the language, US English
 parse:  ldi   r0, 0
         ldi   r1, txst
         stm   r0, [r1]           ; until it is ready, IN gets NAK
-        ldi   r1, txzlp
-        stm   r0, [r1]+          ; txzlp
-        stm   r0, [r1]           ; sent
         ldi   r1, txpid
-        ldi   r0, 0x4B
-        stm   r0, [r1]           ; data and status stages start with DATA1
+        ldi   r2, 0x4B
+        stm   r2, [r1]+          ; data and status stages start with DATA1
+        stm   r0, [r1]           ; txzlp ("sent" went with the SETUP token)
         ldi   r1, setup
         ldm   r3, [r1]+          ; bmRequestType
         ldm   r0, [r1]+          ; bRequest; r1 -> wValue
@@ -291,8 +296,11 @@ parse:  ldi   r0, 0
         ldi   r2, 0x80
         and   r2, r3
         jz    r2, h2d            ; a request without data from us
-        jz    r0, getstat        ; GET_STATUS: two zero bytes
-stl:    ldi   r0, 2              ; anything else we are asked for: STALL
+        jnz   r0, gd0            ; one that asks for data: in the table under its bRequest, or refused
+        ldi   r2, zeros          ; GET_STATUS: two zero bytes
+        ldi   r3, 2
+        jmp   setlen
+stl:    ldi   r0, 2              ; a request we do not know, or cannot do: STALL
         jmp   arm
 h2d:    cmpi  r0, 5
         jnc   h2
@@ -302,10 +310,27 @@ h2d:    cmpi  r0, 5
         ldi   r1, newad
         stm   r2, [r1]
         jmp   zlp
-h2:     cmpi  r0, 9
-        jnc   zlp                ; SET_IDLE, SET_PROTOCOL, SET_FEATURE ...: accepted
-        jnz   r3, zlp            ; SET_REPORT
-        setf  6                  ; SET_CONFIGURATION
+h2:     cmpi  r3, 0x21
+        jc    zlp                ; HID requests to the interface (SET_REPORT, SET_IDLE, SET_PROTOCOL): accepted
+        ldm   r2, [r1]           ; wValue
+        cmpi  r0, 9
+        jc    setcfg
+        cmpi  r0, 1              ; what is left that we do: CLEAR_FEATURE ...
+        jnc   stl
+        cmpi  r3, 2              ; ... of an endpoint: it starts again with DATA0 (there is no halt to end)
+        jnc   stl
+        jmp   eprst
+setcfg: ldi   r0, 2              ; SET_CONFIGURATION
+        cmplt r2, r0
+        jnc   stl                ; there is one configuration: 0 selects none, 1 selects it
+        ldi   r1, cfg
+        stm   r2, [r1]
+        clrf  6
+        jz    r2, eprst
+        setf  6
+eprst:  ldi   r1, r1pid          ; endpoint 1 starts again with DATA0 (USB 2.0, 9.1.1.5 and 9.4.5)
+        ldi   r0, 0xC3
+        stm   r0, [r1]
 zlp:    ldi   r1, txleft
         ldi   r0, 0
         stm   r0, [r1]           ; the status stage: an empty packet
@@ -313,14 +338,11 @@ zlp:    ldi   r1, txleft
 arm:    ldi   r1, txst
         stm   r0, [r1]
         jmp   main
-getstat: ldw  r2, zeros
-        ldi   r3, 2
-        jmp   setlen
 getdesc: ldm  r0, [r1]+          ; wValue: descriptor index and type
         ldm   r2, [r1]
         swap  r2
         or    r0, r2
-        ldw   r1, dtab
+gd0:    ldi   r1, dtab
 gd1:    ldm   r2, [r1]+
         jz    r2, stl            ; not in the table
         cmp   r2, r0
@@ -351,7 +373,8 @@ sl2:    ldi   r1, txptr
 busrst: clrf  7
         clrf  6
         ldi   r0, 0
-        ldi   r1, stage
+        ldi   r1, cfg
+        stm   r0, [r1]+          ; cfg
         stm   r0, [r1]+          ; stage
         stm   r0, [r1]           ; txst
         ldi   r1, sent
@@ -392,6 +415,17 @@ c5:     shr   r1
         ldm   r1, [r0]
         or    r1, r2
         stm   r1, [r0]
+        ret
+; ---- a token: r0 = the 16 bits after its PID, r1 -> tok0. What we sent before it will not be
+; acknowledged any more: an ACK that comes later is for somebody else's packet.
+tokw:   ldi   r1, sent
+        ldi   r2, 0
+        stm   r2, [r1]
+        take  r0, nb
+        take  r2, nb
+        swap  r2
+        or    r0, r2
+        ldi   r1, tok0
         ret
 
 ; ---- the other descriptors

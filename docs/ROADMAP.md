@@ -16,14 +16,15 @@ In the order they matter.
    host: it needs the FPGA's PLL at 40 MHz (the firmware counts 26.67 clocks per bit), a
    1.5 kOhm pull-up on D- and 3.3 V signalling. Until then every result is simulation, and
    the strongest other entries are past this point.
-2. **A person from outside writes one protocol** from the documents, and the time it took is
-   recorded. `after_freeze/` and the three programs of the December 24 review were written
-   by review agents, and nobody outside has written anything for the second version.
-3. **The slow edges at the memories' inputs** (`docs/verification.md`, "Layout runs"): the
-   data inputs are driven by unit-strength gates and get edges slower than the macro's
-   tables go. The hold and setup checks there have room to spare, so nothing is known to be
-   wrong; what is left is to name every memory pin over its limit (the address and control
-   inputs are not in the first report) and to make the flow buffer those nets.
+2. **A person from outside writes one protocol** from `docs/first-protocol.md`, and the time
+   it took and what confused them is recorded. Agents have done it (`blind_trial/`: six
+   protocols, four right at the first run); a person has not, and a person will stumble in
+   other places.
+3. **The slow edges at the memories' inputs** (`docs/verification.md`, "Layout runs"): 33
+   data inputs, two address inputs and one write enable get edges slower than the macro's
+   tables go, because unit-strength gates drive them. The hold and setup checks there have
+   several times the room that could be at stake, so nothing is known to be wrong; what is
+   left is to make the flow buffer those nets, which needs a layout run.
 4. **Timing at the pins**: constraints of this design's own for inputs and outputs (the
    flow's generic ones are used), the skew between two pins of one engine (the USB pair),
    and the host port at SCK rates near the limit with a host that is not synchronous to the
@@ -37,8 +38,8 @@ In the order they matter.
    engine's memory.
 6. **Receivers against real senders**: rate error and jitter for the SPI target, I2C target,
    PS/2 and 1-Wire, as now done for the UART, USB and CAN; a tolerance table per protocol.
-7. **The assembler**: loop counts, so that a short delay loop no longer means "cannot
-   bound"; the deadline check per section of a program that changes its PERIOD
+7. **The assembler**: loop counts, so that a short delay loop before a pinned instruction
+   no longer means "cannot bound"; the deadline check per section of a program that changes its PERIOD
    (`fw/eth_tx.s`); constants that are instruction counts (`fw/can_rx.s`) derived instead
    of written by hand.
 8. **Proofs**: the unit around the engine (registers, FIFOs, flags) and the rest of the host

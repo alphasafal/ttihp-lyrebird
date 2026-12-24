@@ -121,7 +121,8 @@ interval checked against the I2C specification's minimum by the test suite
 | | |
 |---|---|
 | A golden model | `tools/lyre/sim.py` is the specification in executable form. The RTL is compared with it on every clock of every test (about 2.7 million clocks a run) |
-| Firmware against device models | 42 tests on the model: each protocol against a model of the other end of the wire that measures what it is sent |
+| Firmware against device models | 44 tests on the model: each protocol against a model of the other end of the wire that measures what it is sent |
+| Written by others | six protocols that are not in `fw/` (an NEC infrared remote, a NES controller, DMX512, a Modbus RTU server, MDIO, a USB Power Delivery message with its CRC-32) were written in a trial by three participants who had only the documents, the tools and one example. sigrok's decoders judge all six, and four of the programs were right the first time they ran. The participants were AI agents, not people; `blind_trial/` has their programs, their reports, and the twenty defects in the tools and documents they found |
 | Decoders nobody here wrote | the sigrok project's protocol decoders read nine programs' pins and agree (`test/judge.py`) |
 | Planted errors | 94 in the RTL: 92 make a test fail, 2 cannot be seen in simulation and the reason is written down. 50 in five programs, the errors a review found among them: all make a test fail |
 | Proofs | the engine against a second description written from the documents, for every program, with 89 wrong engines that must be rejected; the host's read of a FIFO the next engine also takes from, for every sequence on the SPI pins, with 19 wrong designs; a UART frame for every byte; the Hardcaml engine equal to the Verilog engine |
@@ -161,6 +162,14 @@ golden model and on the RTL. Rates are for a 40 MHz chip clock; the tests count 
 | `fw/crc16.s` | CRC-16/USB with the `lfsr` instruction | 17 | check value 0xB4C8 |
 | `fw/turnaround.s` | bidirectional pin drive / release | 17 | read-back after each change |
 | `fw/mimic.s` | **no protocol**: writes down when a pin moved, then moves another pin at the same distances; the host can read and change the recording in between | 24 | any distances from 6 to 65,535 engine clocks come back exact to the clock, also with a prescaler; a UART frame it was never told about is read correctly from the replay. On the model only |
+
+Six more protocols were written by the participants of a trial who had only the documents
+(`blind_trial/`), one engine each, each judged by a decoder of the sigrok project: an NEC
+infrared remote control (52 words), a NES game controller as the console sees it (16), a
+DMX512 transmitter that sends a full universe from the engine's memory (40), a Modbus RTU
+server with its CRC-16 and exceptions (240 with its registers), an MDIO controller (66), and
+a USB Power Delivery GoodCRC message in biphase mark code with 4b5b symbols and a CRC-32
+computed by the engine (165 with its tables). They run on the golden model only.
 
 ### The three large ones
 
@@ -226,8 +235,8 @@ the tests shared with the device models, defects in the assembler, and two wrong
 on this page. The hardware was corrected and laid out again, the proof was rewritten
 against a second description of the engine, the programs and the assembler were fixed with
 tests that fail on the old versions, and decoders from outside now judge nine protocols.
-Still open from that review: nothing has run on hardware, nobody from outside has written a
-protocol for this version, and the write-up is long. The list, finding by finding, is in
+Still open from that review: nothing has run on hardware, no person from outside has
+written a protocol for this version (agents have: `blind_trial/`), and the write-up is long. The list, finding by finding, is in
 `docs/verification.md`, "Review of December 24"; what is left is in `docs/ROADMAP.md`.
 
 ## Limits
@@ -272,12 +281,13 @@ python3 -m venv .venv && . .venv/bin/activate # if you like
 pip install -r test/requirements.txt          # cocotb, pytest
 sudo apt-get install iverilog sigrok-cli      # the RTL simulator; the decoders test/judge.py asks
 
-python3 test/test_model.py                    # 42 firmware tests on the golden model, about 7 minutes
+python3 test/test_model.py                    # 44 firmware tests on the golden model, about 8 minutes
 python3 test/test_model.py usb                # only the tests with "usb" in their name
 python3 test/judge.py                         # sigrok's decoders read nine programs' pins, 25 s
 cd test && make -B && cd ..                   # 30 RTL tests in lock-step with the golden model, ~13 min
 cd test && make -B COCOTB_TEST_FILTER=usb_device && cd ..   # one of them
 python3 test/break_fw.py                      # 50 broken versions of five programs must fail, 10 min
+python3 blind_trial/check.py --quick          # six protocols written by others, as they handed them in, 2 min
 python3 test/mutate.py                        # 94 errors planted in the RTL, about 2 hours on one core
 sh formal/run.sh                              # the proofs (yosys, yosys-abc, z3): engine 5 min, host 2, firmware 35
 sh formal/equiv.sh                            # the Hardcaml engine equals the Verilog one, 2 minutes
@@ -303,6 +313,7 @@ sh syn/run.sh <sg13cmos5l typ .lib> 7 4       # area estimate (needs yosys and t
 | `test/` | cocotb tests (`test.py`), model-only tests (`test_model.py`), errors planted in the RTL (`mutate.py`) and in programs (`break_fw.py`), outside decoders as judges (`judge.py`) |
 | `formal/` | proofs: the engine against a reference written from the documents, the host's FIFO read, a UART frame, the Hardcaml equivalence; `wrong.py` holds the wrong designs each must reject |
 | `hardcaml/` | the engine (one module of four, a third of the RTL) written again in Hardcaml, with a proof that it is the same circuit as the Verilog engine. The Verilog is what is fabricated |
+| `blind_trial/` | six protocols written from the documents by participants who had not seen the chip: assignments, programs, reports, and a script that reruns them |
 | `after_freeze/` | protocols written for the first version after its hardware was frozen, from the documents alone |
 | `fpga/` | Lyrebird on a Tang Nano 20K FPGA board: wrapper, pins, build, first demos |
 | `host/lyrebird.py` | MicroPython driver for the Tiny Tapeout demo board: load, run, FIFOs, the USB keyboard, the CAN receiver (not yet tried on hardware) |

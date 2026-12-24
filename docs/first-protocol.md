@@ -75,10 +75,21 @@ An engine does not know pins. It has four **output slots** (0 to 3: `set 0`, `cl
 * `oinit=0b0001`: output slot 0 is high while the engine is in reset.
 
 `ui_in[0]`, `ui_in[1]`, `ui_in[2]` and `uo_out[3]` are the host's SPI port on the chip; leave
-them alone. In the model a `uio` line reads low if the chip or anything outside pulls it low
-and high otherwise (a pull-up); `BusPads` in `tools/lyre/models.py` models push-pull lines
-that two sides drive in turn. An input passes a two-flop synchroniser before a program sees
-it.
+them alone. An input passes a two-flop synchroniser before a program sees it, and so does a
+program's own output when it reads it back from a `uio` pin.
+
+In the model a `uio` line reads low if the chip or anything outside pulls it low and high
+otherwise: a pull-up, which is right for open-drain buses. Note that every `uio` pin
+therefore reads high before anything drives it. For a push-pull line that two sides drive
+in turn, give the bench other pads:
+
+```python
+pads = BusPads(pull=0xFF)                # one bit per uio line: where it rests when nobody drives
+b = Bench(model, rec, pads=pads)
+# in a model's step():  pads.put(pin, v) drives the line, pads.release(pin) lets go of it,
+#                       pads.driven(pin) says whether the chip drives it right now
+# afterwards:           pads.clash lists (clock, pin) where both sides drove different levels
+```
 
 ## 4. Something for your program to talk to
 
@@ -119,6 +130,21 @@ chip. Channels are numbered in the order you gave the pins to `Rec`:
 and what it can print. If the decoder reads what you meant to send, your reading of the
 protocol agrees with one other person's. `test/judge.py` does this for nine programs.
 
+Three things that cost the first people who tried this a run each:
+
+* Some decoders print a message only when the next one begins. If a decoder prints nothing,
+  record a second message before you doubt your program.
+* `sigrok()` raises an error when the decoder crashes or warns, with sigrok's own text. A
+  decoder that is stacked on another (`spi,nes_gamepad`) may want a channel that its
+  description names wrongly; try the other data channel.
+* A decoder's names are its own (the NES decoder says North where you say Up). Print what
+  it says before you compare.
+
+A decoder can be wrong or narrow too. When one that is stacked on another loses its place
+(`dmx512` did, on slots sent back to back, which the standard allows), look at the same
+recording with the one underneath it (`uart`): that tells you whose mistake it is.
+`sigrok(..., where=True)` also returns where in the recording each line was decoded.
+
 ## 6. The host's side
 
 | | |
@@ -127,6 +153,7 @@ protocol agrees with one other person's. `test/judge.py` does this for nine prog
 | `b.pop(e)` | a byte the program pushed, or `None` if there is none |
 | `b.mem(e, addr, n)` | n words of engine e's memory, read while it runs |
 | `b.wr(maddr(e, addr), w0, w1, space=SP_PROG)` | write words of its memory while it runs (`maddr`, `SP_PROG` from `lyre.isa`) |
+| `words, sym = assemble(text)` | `sym["count"]` is the address of the label `count`: `b.wr(maddr(e, sym["count"]), 24, space=SP_PROG)` sets that variable |
 | `b.rd(e << 4 \| R_R0 + k)`, `b.rd(e << 4 \| R_T)` | a register of the engine, its timer (`docs/architecture.md`, "Registers") |
 | `b.chip.flags` | the eight shared flags |
 | `b.chip.u[e].late` | 1 after a pinned instruction came late in a chain |
@@ -141,6 +168,14 @@ chip (`host/lyrebird.py` is the driver for that).
 * `presc=n` lets the engine run on every (n + 1)-th clock only: everything, the timer
   included, is then n + 1 times slower. The timer has 16 bits, so without a prescaler a tick
   is at most 65,536 clocks (1.6 ms) away.
+* To wait many ticks, count them: a subroutine of two instructions keeps the grid and the
+  LATE check, however long the wait (`ldi r3, 70` and `call idle` is 70 ticks):
+
+  ```
+  idle: @ nop
+          djnz  r3, idle
+          ret
+  ```
 * `frac=f` adds f/256 of a clock to the period on average (`docs/isa.md`, "Fractional
   periods"): 26.67 clocks per bit is `period=25, frac=171`.
 * An instruction that does not wait takes one engine clock, whether or not a branch is

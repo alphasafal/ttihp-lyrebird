@@ -48,6 +48,9 @@ jobs:
           python3 examples/first.py
           python3 examples/second.py
 
+      - name: Six protocols by participants who had not seen the chip (blind_trial/), as they handed them in
+        run: python3 blind_trial/check.py
+
       - name: Protocols written after the hardware freeze (golden model)
         run: python3 after_freeze/check.py
 

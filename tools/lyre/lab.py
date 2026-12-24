@@ -54,20 +54,24 @@ def wave(rec, channel=0, per_char=1, start=0, width=100):
     return "".join("\u2580" if x else "\u2584" for x in lv)
 
 
-def sigrok(rec, decoders, show, hz=HZ):
+def sigrok(rec, decoders, show, hz=HZ, where=False):
     """Hand a recording to protocol decoders of the sigrok project and return what they print.
 
     decoders  as for sigrok-cli -P, channels by their number in the recording:
               "uart:baudrate=115200:rx=0", or a stack: "uart:baudrate=19200:rx=0,modbus"
     show      as for sigrok-cli -A: which annotations to print, "uart=rx-data"
-    Returns the text after the first ": " of every line sigrok-cli prints.
+    Returns the text after the first ": " of every line sigrok-cli prints; with `where`,
+    (first sample, last sample, text) for each, a sample being a chip clock of the recording.
     `sigrok-cli -L` lists the decoders, `sigrok-cli -P <decoder> --show` describes one."""
     if not shutil.which("sigrok-cli"):
         raise RuntimeError("sigrok-cli is not installed (Debian and Ubuntu: apt install sigrok-cli)")
     with tempfile.NamedTemporaryFile(suffix=".bin") as f:
         f.write(rec.buf); f.flush()
         r = subprocess.run(["sigrok-cli", "-i", f.name, "-I", f"binary:numchannels={len(rec.pins)}:samplerate={hz}",
-                            "-P", decoders, "-A", show], capture_output=True, text=True)
+                            "-P", decoders, "-A", show] + ["--protocol-decoder-samplenum"] * where, capture_output=True, text=True)
     if r.returncode or r.stderr.strip():
         raise RuntimeError("sigrok-cli: " + r.stderr.strip()[:600])
-    return [l.split(": ", 1)[1] for l in r.stdout.splitlines() if ": " in l]
+    lines = [l for l in r.stdout.splitlines() if ": " in l]
+    if not where:
+        return [l.split(": ", 1)[1] for l in lines]
+    return [(int(a), int(z), l.split(": ", 1)[1]) for l in lines for a, z in [l.split(" ", 1)[0].split("-")]]

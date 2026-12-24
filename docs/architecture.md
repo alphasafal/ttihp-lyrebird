@@ -129,10 +129,12 @@ There are three ways for an `@` to be late, and they are checked differently:
 * **Reached too late**: more free-running code sits between two `@` than the period allows.
   This depends only on the program and `PERIOD`. The assembler bounds it on the control-flow
   graph: the longest path of free-running instructions between two `@` instructions of a
-  chain, a load or store counting two, through calls and returns. The bound is safe but not
-  always exact: it does not count loop iterations, so a path through a loop without `@` (a
-  short `djnz` delay, say) is reported as "cannot bound" even if a bound exists, and it is
-  one bound for the whole program, so a program with a slow idle part and a fast part (such
+  chain, a load or store counting two, through calls and back from each return to the call
+  it belongs to. The bound is safe but not always exact: it does not count loop iterations,
+  so a loop without `@` that a pinned instruction can follow (a short `djnz` delay before an
+  `@`, say) is reported as "cannot bound" even if a bound exists (a loop that leads only to
+  a `wait` or a blocking FIFO access ends the chain and is not reported), and it is one
+  bound for the whole program, so a program with a slow idle part and a fast part (such
   as `fw/eth_tx.s`, which changes `PERIOD` between them) has to be checked part by part.
   `test_deadline_monitor_and_debug` checks the analysis against real RTL: at the computed
   bound `LATE` stays 0, one below it `LATE` sets.
@@ -206,6 +208,11 @@ Nothing about a pin is fixed except the four host pins.
   that switches on the same clock (USB D+/D-, 10BASE-T TX+/TX-).
 * **Flags.** Eight shared bits that any engine can set, clear or toggle and any engine can
   wait on: the way engines synchronise with each other.
+* **An engine reading its own output.** There is no instruction for it; an input slot does
+  it. A slot on `uo_out` as driven (sources 16 to 23) shows a `set` or `clr` to the very next
+  instruction. A slot on the `uio` pin itself shows what is really on the line, the other
+  side included, but through the synchroniser: the third instruction after the change is
+  the first to see it.
 
 ## Host port
 

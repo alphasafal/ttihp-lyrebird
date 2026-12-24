@@ -4,11 +4,14 @@ The entry points. See `docs/verification.md` for what each layer is for.
 
 ```sh
 # from the repository root
-python3 test/test_model.py       # 42 firmware tests on the golden model against device models (Python only, 7 minutes)
+python3 test/test_model.py       # 44 firmware tests on the golden model against device models (Python only, 8 minutes)
 python3 test/test_model.py usb   # only the tests whose name has all the words given
 python3 test/judge.py            # the sigrok project's decoders read nine programs' pins (needs sigrok-cli, 25 s)
 python3 test/test_quickstart.py  # the code blocks of fpga/README.md and docs/bringup.md, host driver against the model
 python3 test/break_fw.py         # 50 broken versions of the USB, CAN, JTAG and SWD programs: each has to fail a test (10 minutes)
+python3 blind_trial/check.py     # six protocols written by participants who had not seen the chip, as handed in (7 minutes; --quick: 2)
+python3 examples/first.py        # the two walk-throughs of docs/first-protocol.md
+python3 examples/second.py
 (cd test && make -B)             # the same firmware on the RTL, golden model in lock-step (needs iverilog, cocotb)
 python3 test/mutate.py           # mutation testing: plant bugs in the RTL, the suite must fail (about 2 hours)
 ```

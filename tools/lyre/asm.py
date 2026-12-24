@@ -1,6 +1,9 @@
 """Lyrebird assembler, disassembler and static deadline checker."""
-import ast, operator, re
+import ast, keyword, operator, re
 from .isa import OP, OPS, MISC, JMP, ALU, SRC, EVT, SACT, AW, MEM, PAGE
+
+import sys
+sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))   # the analyses below follow a program word by word
 
 class AsmError(Exception):
     pass
@@ -14,22 +17,28 @@ _BIN = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
         ast.FloorDiv: operator.floordiv, ast.LShift: operator.lshift, ast.RShift: operator.rshift,
         ast.BitAnd: operator.and_, ast.BitOr: operator.or_, ast.BitXor: operator.xor}
 
+_WORD = re.compile(r"\b[A-Za-z_]\w*\b")
+
 def _eval(expr, sym):
-    """Integer expressions over symbols; no eval(), so source files cannot run code."""
+    """Integer expressions over symbols; no eval(), so source files cannot run code.
+    Expressions are parsed as Python's are, so a name that is a word of Python (or, in, is,
+    pass, except ...) is spelled differently on the way in: any name can be a label."""
     def ev(n):
         if isinstance(n, ast.Constant) and type(n.value) is int:
             return n.value
         if isinstance(n, ast.Name):
-            if n.id not in sym:
-                raise AsmError(f"undefined symbol '{n.id}'")
-            return sym[n.id]
+            name = n.id[4:] if n.id.startswith("_kw_") else n.id
+            if name not in sym:
+                raise AsmError(f"undefined symbol '{name}'")
+            return sym[name]
         if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.USub, ast.Invert)):
             return -ev(n.operand) if isinstance(n.op, ast.USub) else ~ev(n.operand)
         if isinstance(n, ast.BinOp) and type(n.op) in _BIN:
             return _BIN[type(n.op)](ev(n.left), ev(n.right))
         raise AsmError(f"bad expression '{expr}'")
     try:
-        return ev(ast.parse(expr.strip(), mode="eval").body)
+        text = _WORD.sub(lambda m: "_kw_" + m[0] if keyword.iskeyword(m[0]) else m[0], expr.strip())
+        return ev(ast.parse(text, mode="eval").body)
     except SyntaxError:
         raise AsmError(f"bad expression '{expr}'")
 
@@ -204,9 +213,13 @@ def link(sources):
     return image, entry
 
 # ---------------------------------------------------------------- disassembler
-def disasm(w):
+def disasm(w, pc=None):
+    """One instruction as text. With `pc`, the address it stands at, a conditional branch is
+    shown with the address it goes to; without, with the 8 bits it holds (+n: the place in
+    the page of the branch)."""
     op, b, r, rs = w >> 11 & 15, w & 0x7FF, f"r{w >> 8 & 3}", f"r{w & 3}"
     sub, adr = b >> 8, b & 255
+    to = f"+{adr}" if pc is None else str(pc // PAGE * PAGE | adr)
     jmp = (f"jmp {b & 511}", f"call {b & 511}", "ret", f"jmpr {rs}")[b >> 9]
     def shift(n):
         o = [f"r{b >> 8 & 3}", "msb" if b >> 10 else "lsb", str(b >> 4 & 3)]
@@ -218,9 +231,9 @@ def disasm(w):
         0: lambda: MISC[sub] + (f" {rs}" if 3 <= sub <= 6 else f" {b & 1}" if sub == 7 else ""),
         1: lambda: jmp,
         2: lambda: f"djnz {r}, {(b >> 10) << 8 | adr}",
-        3: lambda: f"{'jnz' if b >> 10 else 'jz'} {r}, +{adr}",
-        4: lambda: f"jhi {SRC[sub]}, +{adr}",
-        5: lambda: f"jlo {SRC[sub]}, +{adr}",
+        3: lambda: f"{'jnz' if b >> 10 else 'jz'} {r}, {to}",
+        4: lambda: f"jhi {SRC[sub]}, {to}",
+        5: lambda: f"jlo {SRC[sub]}, {to}",
         6: lambda: f"{'ldih' if b >> 10 else 'ldi'} {r}, {adr}",
         7: lambda: f"cmpi {r}, {adr}" if b >> 10 else f"addi {r}, {(adr ^ 128) - 128}",
         8: lambda: f"{ALU[b >> 4 & 15] if (b >> 4 & 15) < len(ALU) else 'alu?'} {r}, {rs}",
@@ -246,6 +259,39 @@ def _succ(pc, w, rets=()):
     if op == OP["MISC"] and (w >> 8 & 7) == 1: return []          # halt
     return [nxt]
 
+def _nexts(pc, w, link, rets):
+    """What can follow the instruction w at pc, as (address, link) pairs; None when it cannot
+    be known (jmpr). `link` is the return address the engine holds: a call sets it, a ret
+    goes there and nowhere else. None means it is not known; a ret may then go to the address
+    after any call of the program (`rets`)."""
+    if w >> 11 & 15 == OP["JMP"]:
+        k = w >> 9 & 3
+        if k == 1: return [(w & (MEM - 1), (pc + 1) % MEM)]
+        if k == 2: return [(link, link)] if link is not None else [(r, None) for r in rets]
+    nxt = _succ(pc, w, rets)
+    return None if nxt is None else [(a, link) for a in nxt]
+
+def _links(words, base=0):
+    """For every address, the return addresses the engine can hold when it gets there: the
+    address after each call from whose target the place is reached with no other call in
+    between (a ret leads back behind that call, where its return address still holds).
+    An address that is in no such set (code before the first call, or behind a jmpr) is
+    left out: the analyses then take a ret from there to go behind any call. A ret that is
+    reached before any call jumps to address 0 on the chip; that is not followed here."""
+    n, data, out = len(words), getattr(words, "data", ()), {}
+    rets = [base + i + 1 for i, w in enumerate(words) if w >> 9 & 0x3F == OP["JMP"] << 2 | 1 and base + i not in data]
+    for r in rets:
+        todo, seen = [words[r - 1 - base] & (MEM - 1)], set()
+        while todo:
+            j = todo.pop()
+            if j in seen or not 0 <= j - base < n or j in data: continue
+            seen.add(j)
+            w = words[j - base]
+            if w >> 9 & 0x3F == OP["JMP"] << 2 | 1: continue             # another call: another return address
+            todo += [a for a, _ in _nexts(j, w, r, rets) or []]
+        for j in seen: out.setdefault(j, set()).add(r)
+    return out
+
 def _clocks(w):
     """Chip clocks an instruction takes: a load or store has a second clock."""
     return 2 if w >> 11 & 15 == OP["MEM"] else 1
@@ -268,31 +314,56 @@ def min_period(words, base=0, through_fifo=False):
     instructions (one each; two for ldm and stm).
     This is a safe bound, not always the exact minimum. Returns (P, addr_of_worst_@); P is None
     when the analysis cannot bound a path: a loop with no '@', wait or blocking FIFO access
-    (it does not count loop iterations, so a short djnz loop also gives None).
+    that a pinned instruction can follow (it does not count loop iterations, so a short djnz
+    loop before an '@' also gives None). A ret is followed back to its own call.
     Being reached in time is all it promises: see pinned_blocking()."""
     n, memo, data = len(words), {}, getattr(words, "data", ())
     INF = float("inf")
     rets = [base + i + 1 for i, w in enumerate(words) if w >> 9 & 0x3F == OP["JMP"] << 2 | 1 and base + i not in data]
-    def cost(j, stack):
-        """Most clocks of non-sync instructions from j up to the next '@' (-1: chain ends)."""
+    ends = lambda w: _breaks(w) and not (through_fifo and _fifo_blocks(w))
+    ahead = {}
+    def sync_ahead(key):
+        """Whether a pinned instruction can be reached from here before the chain ends."""
+        if key not in ahead:
+            seen, todo, found = set(), [key], False
+            while todo and not found:
+                k = todo.pop()
+                j, link = k
+                if k in seen or not 0 <= j - base < n or j in data: continue
+                seen.add(k)
+                w = words[j - base]
+                nxt = _nexts(j, w, link, rets)
+                if w >> 15 or nxt is None: found = True               # jmpr: assume the worst
+                elif not ends(w): todo += nxt
+            ahead[key] = found
+        return ahead[key]
+    stack = set()
+    def cost(j, link):
+        """Most clocks of non-sync instructions from j up to the next '@' (-1: chain ends).
+        A loop without an '@' makes it unbounded only if an '@' can follow the loop: one
+        that leads nowhere but to a wait or a blocking FIFO access ends the chain."""
         if not 0 <= j - base < n or j in data: return -1
         w = words[j - base]
         if w >> 15: return 0
-        nxt = _succ(j, w, rets)
+        nxt = _nexts(j, w, link, rets)
         if nxt is None: return INF                                   # jmpr: target unknown
-        if (_breaks(w) and not (through_fifo and _fifo_blocks(w))) or not nxt: return -1
-        if j in stack: return INF
-        if j not in memo:
-            sub = [cost(k, stack | {j}) for k in nxt]
-            memo[j] = max(-1 if c < 0 else c + _clocks(w) for c in sub)
-        return memo[j]
-    worst, at = 0, None
+        if ends(w) or not nxt: return -1
+        key = (j, link)
+        if key in stack: return INF if sync_ahead(key) else -1
+        if key not in memo:
+            stack.add(key)
+            sub = [cost(k, l) for k, l in nxt]
+            stack.discard(key)
+            memo[key] = max(-1 if c < 0 else c + _clocks(w) for c in sub)
+        return memo[key]
+    worst, at, links = 0, None, _links(words, base)
     for i, w in enumerate(words):
         if w >> 15 and not _breaks(w) and base + i not in data:
-            nxt = _succ(base + i, w, rets)
-            c = INF if nxt is None else max((cost(k, frozenset()) for k in nxt), default=-1)
-            if c >= 0: c += _clocks(w) - 1                           # the second clock of a pinned ldm/stm
-            if c > worst: worst, at = c, base + i
+            for link in sorted(links.get(base + i, ())) or [None]:
+                nxt = _nexts(base + i, w, link, rets)
+                c = INF if nxt is None else max((cost(k, l) for k, l in nxt), default=-1)
+                if c >= 0: c += _clocks(w) - 1                       # the second clock of a pinned ldm/stm
+                if c > worst: worst, at = c, base + i
     return (None if worst == INF else worst), at
 
 def unchecked(words, base=0):
@@ -327,6 +398,7 @@ def unchecked(words, base=0):
             best[j] = d
             w = words[j - base]
             if w >> 15: return d
+            if _breaks(w): continue                 # the timer is set anew, or the program waits: no spacing to speak of
             todo += [(d + _clocks(w), k) for k in (_succ(j, w) or [])]
         return None
     for j, w in code:
@@ -356,37 +428,41 @@ def input_reach(words, base=0):
     n, data, memo = len(words), getattr(words, "data", ()), {}
     rets = [base + i + 1 for i, w in enumerate(words) if w >> 9 & 0x3F == OP["JMP"] << 2 | 1 and base + i not in data]
     INF = float("inf")
-    def away(j, stack):
+    stack = set()
+    def away(j, link):
         if not 0 <= j - base < n or j in data: return 0, frozenset()
         w = words[j - base]
         if w >> 11 & 15 == OP["WAIT"]: return 0, frozenset()
-        if j in stack: return INF, frozenset()
-        if j not in memo:
-            nxt = _succ(j, w, rets)
-            if nxt is None: memo[j] = (INF, frozenset())                # jmpr: target unknown
+        key = (j, link)
+        if key in stack: return INF, frozenset()
+        if key not in memo:
+            nxt = _nexts(j, w, link, rets)
+            if nxt is None: memo[key] = (INF, frozenset())              # jmpr: target unknown
             else:
-                sub = [away(k, stack | {j}) for k in nxt] or [(0, frozenset())]
-                h = frozenset().union(*(s[1] for s in sub)) | ({"tick"} if w >> 15 else set()) | ({"fifo"} if _fifo_blocks(w) else set())
-                memo[j] = (max(s[0] for s in sub) + _clocks(w), h)
-        return memo[j]
+                stack.add(key)
+                sub = [away(k, l) for k, l in nxt] or [(0, frozenset())]
+                stack.discard(key)
+                h = frozenset().union(*(x[1] for x in sub)) | ({"tick"} if w >> 15 else set()) | ({"fifo"} if _fifo_blocks(w) else set())
+                memo[key] = (max(x[0] for x in sub) + _clocks(w), h)
+        return memo[key]
     def least(start):
-        todo, best = [(0, j) for j in start], {}
+        todo, best = [(0, j, l) for j, l in start], {}
         while todo:
-            d, j = min(todo)
-            todo.remove((d, j))
-            if not 0 <= j - base < n or j in data or best.get(j, d + 1) <= d: continue
-            best[j] = d
+            d, j, link = min(todo, key=lambda x: x[0])
+            todo.remove((d, j, link))
+            if not 0 <= j - base < n or j in data or best.get((j, link), d + 1) <= d: continue
+            best[(j, link)] = d
             w = words[j - base]
             if w >> 11 & 15 == OP["WAIT"]: return d + 1
-            todo += [(d + _clocks(w), k) for k in (_succ(j, w, rets) or [])]
+            todo += [(d + _clocks(w), k, l) for k, l in (_nexts(j, w, link, rets) or [])]
         return None
-    out = []
+    out, links = [], _links(words, base)
     for i, w in enumerate(words):
         if w >> 11 & 15 == OP["WAIT"] and base + i not in data and (w >> 7 & 7 < 4 or w >> 2 & 7 < 4):
-            nxt = _succ(base + i, w, rets)
-            sub = [away(k, frozenset()) for k in nxt]
-            c = max(s[0] for s in sub)
-            out.append((base + i, None if c == INF else c + 1, sorted(frozenset().union(*(s[1] for s in sub))), least(nxt)))
+            nxt = [x for link in sorted(links.get(base + i, ())) or [None] for x in _nexts(base + i, w, link, rets)]
+            sub = [away(k, l) for k, l in nxt]
+            c = max(x[0] for x in sub)
+            out.append((base + i, None if c == INF else c + 1, sorted(frozenset().union(*(x[1] for x in sub))), least(nxt)))
     return out
 
 def pinned_blocking(words, base=0):
@@ -399,4 +475,4 @@ def pinned_blocking(words, base=0):
 
 def listing(words, base=0):
     data = getattr(words, "data", ())
-    return "\n".join(f"{base + i:3d}  {w:04x}  {'.word ' + hex(w) if base + i in data else disasm(w)}" for i, w in enumerate(words))
+    return "\n".join(f"{base + i:3d}  {w:04x}  {'.word ' + hex(w) if base + i in data else disasm(w, base + i)}" for i, w in enumerate(words))

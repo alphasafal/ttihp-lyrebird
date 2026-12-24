@@ -230,7 +230,8 @@ OCaml 5.2 with Hardcaml 0.17.
 | Check | Result |
 |---|---|
 | Lint | Verilator `-Wall -Wno-DECLFILENAME -Wno-SYNCASYNCNET`: clean, with the SRAM macro as a black box and with the generic memory of the FPGA build |
-| Firmware on the golden model | 42 of 42 tests pass. Those of the first version (UART, SPI, I2C, 1-Wire, WS2812, PS/2, Manchester, CRC, pin turnaround, deadline bound; the list is in `test/README.md`), with the I2C wire timing now checked for a 40 MHz clock: Standard mode at PERIOD 99 and Fast mode at PERIOD 26 with and without stretching, and a check that PERIOD 24 violates SCL low. New: engines as pipeline stages (a UART rate converter built from `take`); the 10BASE-T transmitter (frames of 64 to 718 bytes, back to back, link pulses); Serial Wire Debug (two tests); the USB device (three tests: enumeration and reports; errors, STALL and bus reset; a host off frequency with jitter); the CAN receiver (five tests: 40 frames back to back, each acknowledged in its slot to the clock; what is wrong is dropped and counted; 125 kbit/s to 1 Mbit/s, and senders with bits 2% shorter to 3% longer at 500 kbit/s; a host that does not read; a CAN-to-UART gateway on all four engines); a JTAG host against a TAP model that checks setup and hold; the assembler's statement of a resynchronising receiver's bit spacing, held to the model; and after the review of December 24: the USB device's standard requests and a second device on the hub, the USB receiver with its two lines up to 150 ns apart, the CAN receiver with spikes inside recessive bits and a frame at every distance from a broken one, the controller's own data hold time on I2C (300 ns), and the assembler (lists of data words, data kept out of the timing analysis, and its figure for how fast a program's inputs may change); and `fw/mimic.s`, which hears edges 6 to 65,535 engine clocks apart and says them again exact to the clock, also with a prescaler, loses edges 5 apart as its header says, and replays a UART frame that the UART monitor reads |
+| Firmware on the golden model | 44 of 44 tests pass. Those of the first version (UART, SPI, I2C, 1-Wire, WS2812, PS/2, Manchester, CRC, pin turnaround, deadline bound; the list is in `test/README.md`), with the I2C wire timing now checked for a 40 MHz clock: Standard mode at PERIOD 99 and Fast mode at PERIOD 26 with and without stretching, and a check that PERIOD 24 violates SCL low. New: engines as pipeline stages (a UART rate converter built from `take`); the 10BASE-T transmitter (frames of 64 to 718 bytes, back to back, link pulses); Serial Wire Debug (two tests); the USB device (three tests: enumeration and reports; errors, STALL and bus reset; a host off frequency with jitter); the CAN receiver (five tests: 40 frames back to back, each acknowledged in its slot to the clock; what is wrong is dropped and counted; 125 kbit/s to 1 Mbit/s, and senders with bits 2% shorter to 3% longer at 500 kbit/s; a host that does not read; a CAN-to-UART gateway on all four engines); a JTAG host against a TAP model that checks setup and hold; the assembler's statement of a resynchronising receiver's bit spacing, held to the model; and after the review of December 24: the USB device's standard requests and a second device on the hub, the USB receiver with its two lines up to 150 ns apart, the CAN receiver with spikes inside recessive bits and a frame at every distance from a broken one, the controller's own data hold time on I2C (300 ns), and the assembler (lists of data words, data kept out of the timing analysis, and its figure for how fast a program's inputs may change); and `fw/mimic.s`, which hears edges 6 to 65,535 engine clocks apart and says them again exact to the clock, also with a prescaler, loses edges 5 apart as its header says, and replays a UART frame that the UART monitor reads. Two tests came with the blind trial: the deadline analysis follows a return to its own call (the reproductions of the trial, and the bound of `fw/swd.s`, 8, exact on the model: never late at 8, late at 7), and the assembler's figures for inputs hold on the model (while the CAN, USB and SPI target tests run, the instructions between two waits never take more clocks than the figure, never fewer than the floor, and the figure is reached exactly at six waits) |
+| Blind trial | six protocols that are not in the repository (NEC infrared remote, NES controller, DMX512, a Modbus RTU server, MDIO, a USB Power Delivery message with CRC-32) written by three participants who had the documents, the tools and one example; each judged by a decoder of the sigrok project, each rerun by `blind_trial/check.py`, each failing with a deliberately broken program. `blind_trial/README.md` says who the participants were (AI agents), what they found wrong and what the trial does not show |
 | RTL suite | 30 of 30 tests pass, including four protocols running at once (twice), the USB enumeration with a stranger's ACK on the bus, the Ethernet transmitter, SWD, JTAG, the CAN receiver, loads, stores and calls in both pages, the fractional period up to the longest one, the 16-byte FIFOs and their overflow bits, bytes passed between engines with the host reading the same FIFO (the engine's request swept over every clock of the host's read), single steps counted on the timer, and what a host access to a memory costs its engine, measured. `test` workflow, run 51537145257 |
 | Lock-step | every engine compared on every clock of the suite (about 2.7 million clocks a run, some 700,000 of them in the random test), no mismatch. In CI the seed of the random test is the run number, so every run uses a new one |
 | Functional coverage | 217 of 217 bins (what the bins do not cover: "What is not verified") |
@@ -321,7 +322,7 @@ Run numbers count layout attempts; GitHub's run numbers are given for the second
 | 15 (51458705720, `ad6aac4` on `main`, 87 min) | the same sources once more, started by the push that made the second version `main`; the documents and the JTAG test were new | **Passed.** The log repeats run 14 in every figure: each routing iteration, the three corner frequencies (51.6 MHz slow, 82.4 MHz typical, 128.1 MHz fast), IR drop, power, and the same three antenna entries. Precheck passed. Gate-level test: 30 of 30. |
 | three trials (51519731703, 51519736774, 51519740715 on branches `v2-ant`, `v2-ant2`, `v2-ant3`) | the hardware of run 15 with three ways to get rid of its antenna entries: eight repair passes after detailed routing; heuristic diode insertion with a 20% margin; eight passes and a design repair after global routing | The first is clean at the eighth check (123, 17, 3, 3, 2, 1, 1, 0 entries; 386 diodes in all). The second is clean at once, with 21,657 diodes, which is not a repair. The third is clean at the fourth check, takes longer, and changes none of the slew violations. **All three then stopped in a step of our own**, `Project.SlewCapReport`, on its first run on real data: it could not read a report line that wraps. It was rewritten so that it cannot stop a run. |
 | 16 (51537145340, `347c953` on `v2`, 76 min) | the hardware with the three corrections of December 24 (`lyre_engine.v`, `lyre_host.v`, `lyre_unit.v`, `lyre_top.v`, `lyre_fifo.v`); twelve antenna-repair passes after detailed routing where runs 13 to 15 had three; two steps of our own at the end, one that lists the pins over a slew or capacitance limit and one that stops the run if the last antenna check leaves anything | **Passed, with a clean antenna check.** First routing pass: 0 violations after 8 iterations. Antennas: 207 diodes after global routing; after detailed routing four passes add 191 more (the checks before them find 133, 13, 2 and 2 entries), the fifth and every later check finds none, and every pass ends with 0 routing violations. The final check lists no net, and `Project.AntennaGate` let the run go on. No setup or hold violation at any corner: 52.2 MHz at the slow corner, 83.5 MHz typical, 129.2 MHz fast. Power grid: every shape connected, nothing shorted; worst IR drop 0.17 mV at 9.86 mW. LVS: the circuits match. Precheck passed. Gate-level test: 30 of 30 (53 minutes). |
-| a report run (51552687240, `c064539` on branch `v2-rep`, 110 min on a slower machine) | the sources of run 16 with one more report: what the timing analysis has for the data inputs of the memories (`src/sta_mem_pins.tcl` on that branch) | **Passed, and repeats run 16** in everything compared: the violation count of every routing iteration, the three corner frequencies to four decimals, hold buffers, diodes, cells and area, the list of pins over a limit, power and IR drop. What the report says is under "Pins over a slew, capacitance or fanout limit" below. |
+| two report runs (51552687240 and 51572075772, `c064539` and `4f2b93f` on branch `v2-rep`; 110 and 76 min) | the sources of run 16 with one more report: what the timing analysis has for the inputs of the memories (`src/sta_mem_pins.tcl` on that branch); the second run covers the address and control inputs too and names every memory pin over a limit | **Both passed, and both repeat run 16** in everything compared: the violation count of every routing iteration, the three corner frequencies to four decimals, hold buffers, diodes, cells and area, the list of pins over a limit, power and IR drop. What the reports say is under "Pins over a slew, capacitance or fanout limit" below. |
 | 17 (51558939919, `8370209` on `main`, 82 min) | the same hardware, started by the push that made the corrected version `main`; the tests are those of that commit | **Passed, and repeats run 16** in everything compared (the same list as for the report run), the antenna gate included. Precheck passed. Gate-level test: 30 of 30 (45 minutes), this time with the parts of the USB test that were written after run 16 had started. |
 
 Runs 9 to 13 were made with LibreLane 3.1.0rc1. Between run 13 and run 14 the Tiny Tapeout
@@ -381,7 +382,7 @@ What the logs show, and what they do not.
 
   | | slow (1.08 V, 125 C) | typical | fast (1.32 V, -40 C) |
   |---|---|---|---|
-  | slew | 90: 54 at cell inputs (worst 3.33 ns against a limit of 2.51), 36 at memory inputs | 27, all at memory inputs | 17, all at memory inputs |
+  | slew | 90: 54 at cell inputs (worst 3.33 ns against a limit of 2.51), 36 at memory inputs (33 data, 2 address, 1 write enable) | 27, all at memory inputs (25 data, 2 address) | 17, all at data inputs of the memories |
   | capacitance | 71: 59 cell outputs (worst 0.44 pF against 0.30), 12 memory outputs | 72 (60 and 12) | 74 (62 and 12) |
   | fanout | 36 cell outputs (worst 18 against 8) | the same 36 | the same 36 |
 
@@ -397,21 +398,21 @@ What the logs show, and what they do not.
   harmless: the tables let the requirement fall at the same rate as the data edge gets
   slower, so the extrapolated figure is the optimistic one (by 0.12 ns at the fast corner,
   0.28 ns typical and 0.58 ns slow against a table held at its last value). So the question is how much room the
-  hold check has at these pins, and the log of run 16 does not say. The report run does,
-  for all 64 data inputs: the least hold slack is 0.39 ns at the fast corner, 0.66 ns
-  typical and 1.10 ns slow, and at the pin with the slowest edge it is 0.96, 1.54 and
-  2.57 ns (all with the flow's 0.25 ns of clock uncertainty already taken off). Each is
+  hold check has at these pins, and the log of run 16 does not say. The report runs do,
+  for every input of the four memories that has a timing check (64 data, 36 address, 4
+  read and 4 write enables). The least hold slack anywhere among them is 0.39 ns at the
+  fast corner, 0.66 ns typical and 1.10 ns slow; at the pin with the slowest edge it is
+  0.96, 1.54 and 2.57 ns; at the address and enable inputs it is 0.48, 0.81 and 1.36 ns or
+  more (all with the flow's 0.25 ns of clock uncertainty already taken off). Each is
   several times what the extrapolation can be worth at its corner, so the hold check also
-  passes with the macro's table held at its last value; the setup check has 10.4 ns or more
-  at every data input. The edges are slow because unit-strength gates drive these pins
-  directly (an `o21ai_1` into 0.058 pF of wire and pin at the worst one), and the flow's
-  repair neither replaced nor buffered them. They stay on the list as edges outside the
-  macro's characterised range. Not known yet: the report names the twelve worst pins of
-  each kind, and the memory pins among them are all data inputs, so which other memory pins
-  are over their limit (5 at the fast corner, 15 typical, 30 slow) is not in the log; a
-  second report run that names all of them and covers the address and control inputs was
-  started.
-  The 12 memory outputs drive more than the 0.064 pF their delay tables go to.
+  passes with the macro's tables held at their last value. The setup check has 10.4 ns or
+  more at every data input and 5.9 ns at the tightest address input, which is the critical
+  path of the whole design. The edges are slow because unit-strength gates drive these
+  pins directly (an `o21ai_1` into 0.058 pF of wire and pin at the worst one), and the
+  flow's repair neither replaced nor buffered them. They stay on the list as edges outside
+  the macro's characterised range; by these figures they are not a timing risk.
+  The 12 memory outputs over their limit drive up to 0.119 pF where their delay tables go to
+  0.064 pF; their delays are extrapolated the same way, on paths with the slack above.
 * **Repeatability.** Runs 11 and 13 (LibreLane 3.1.0rc1) share a netlist and a placement:
   the first routing pass has the same violation count in every iteration (18,900, 8,622,
   8,230, 609, 79, 21, 16, 16, 0). Runs 14 and 15 (the 3.1.0 release) repeat that pass too
@@ -482,10 +483,30 @@ follow them):
 | CAN | The bit clock follows any falling edge with no limit, so a 25 ns spike can lose a frame; a start of frame exactly 11 bits after an error can be missed | A dominant pulse of up to two clocks is **ignored** (it cost the frame at 6 of 13 places before); a longer one still moves the bit clock all the way: there is no limit on the jump. The start of frame is taken by level; a sweep of 160 distances did not show the loss with the old program either |
 | I2C, SWD, Ethernet, PS/2 | SDA is released 25 ns after SCL falls, and data hold times are not measured by the tests; a multidrop SWD target (an RP2040) cannot be selected; no carrier sense; the PS/2 receiver does not recover from a cut frame | I2C **fixed** (a quarter bit, measured by the monitor). The other three are **limits**, stated in the README |
 | Assembler | `.word 1, 2, 3` emits only the 1 and `.word 70000` is cut to 16 bits, both silently; data words are analysed as code; the analysis of waits takes exponential time | **Fixed**, with a test |
-| Timing analysis | 10 of the 23 programs get no bound from the assembler, and nothing flags a receiver that cannot keep up: the SPI target returns wrong bytes at a 6-clock half period with no flag set | **Partly.** The assembler now prints, for every program, how long it is away between two waits: how fast its inputs may change (9 clocks for the SPI target; it works at 8 and fails at 6), and where a loop leaves no such bound, the least it is away. It still cannot count loops, and the chip still has no flag for a missed edge |
-| Flexibility | No trial in which someone who has not seen the design writes protocols for the second version; no judge of the waveforms other than the author's own models | Judges: **done** for nine programs (`test/judge.py`, the sigrok project's decoders). The trial: **not done**. The reviewer's record-and-replay program is now in the repository as `fw/mimic.s`, with a test |
+| Timing analysis | 10 of the 23 programs get no bound from the assembler, and nothing flags a receiver that cannot keep up: the SPI target returns wrong bytes at a 6-clock half period with no flag set | **Partly.** The assembler now prints, for every program, how long it is away between two waits: how fast its inputs may change (9 clocks for the SPI target; it works at 8 and fails at 6), and where a loop leaves no such bound, the least it is away. Since the blind trial it follows a return to its own call, which removed false "cannot bound" answers, and its figures are checked against the model. It still cannot count loops, and the chip still has no flag for a missed edge |
+| Flexibility | No trial in which someone who has not seen the design writes protocols for the second version; no judge of the waveforms other than the author's own models | Judges: **done** for nine programs (`test/judge.py`, the sigrok project's decoders). The trial: **done with agents** (`blind_trial/`: six protocols, three participants, sigrok as judge), **not done with a person**. The reviewer's record-and-replay program is now in the repository as `fw/mimic.s`, with a test |
 | The field | The strongest other entries have run on FPGA boards against real devices and real USB hosts; one checks a program's timing on the chip and refuses to start it; another uses the same name, Lyrebird | **Unchanged.** Nothing here has run on hardware |
 | Write-up | Too long, status before substance, no page for a judge in a hurry, no command that shows a protocol in seconds, no voice of the person who entered it | `demo.py` (ten seconds, Python only); a five-minute path at the top of the README, the status after the substance, the three long protocol descriptions moved to `docs/protocols.md`. The README is still some 4,000 words, and the voice of the person who entered is theirs to add |
+
+### Blind trial of December 24
+
+The review asked for a trial in which someone who has not seen the design writes protocols
+for it, and for judges the author did not write. The second existed by the evening
+(`test/judge.py`); the first was run the same day, with agents, not people, which is the
+weaker form of it. Three agents on another model got the documents, the assembler, the
+golden model, one example program and a new page, `docs/first-protocol.md`, and two tasks
+each. All six protocols were judged correct by sigrok's decoders; four of the six programs
+were right the first time they ran. The account, the assignments word for word, the
+participants' reports and their programs are in `blind_trial/`.
+
+What the trial found is as useful as what it showed. The participants reported six defects
+in the tools and fourteen in the documents, none of them in the record of four rounds of
+review: they are what one finds by using the tools on a program of one's own, with a
+subroutine called twice or a label named `except`. The deadline analysis gave up on
+programs that have a bound; corrected, it gives `fw/swd.s` a bound of 8 where it said 9,
+and 8 is exact. Everything they reported is corrected (`blind_trial/README.md` has the
+list). What they could not do anything about, the limits of four registers, one level of
+call and a 16-bit `lfsr`, is listed there too.
 
 What held: no reviewer found a difference between the RTL and the golden model, a value
 that is unknown at power-up reaching a pin, or a fault in the edited macro abstract (one
@@ -599,7 +620,11 @@ The competition rules ask for this.
   three corrections to the hardware and layout run 16, the engine proof written again
   against a reference, a proof for the host's read of a FIFO, corrections to the USB, CAN
   and I2C programs and to the assembler, decoders from the sigrok project as judges, the
-  bring-up plan, `demo.py`, `fw/mimic.s`, and the rewrite of the README.
+  bring-up plan, `demo.py`, `fw/mimic.s`, and the rewrite of the README; then, at the
+  entrant's request, a trial with three more agents, again on a model other than the
+  author's (Claude Opus), who wrote six protocols from the documents (`blind_trial/`), the page they started from
+  (`docs/first-protocol.md`), and the corrections to the assembler and the documents that
+  their reports led to.
 * **Why any of it can be trusted.** Not because it reads well. The RTL was accepted only
   after it matched the model on every clock, and the tests were then attacked with planted
   bugs. Each review round of the first version still found real problems the authors' own
@@ -626,4 +651,6 @@ The competition rules ask for this.
   back is something several other entries had first.
 * **What no person has done yet.** Nobody has run the design on hardware, and no person
   outside has written a protocol for it. `after_freeze/` was written by a review agent, and
-  so were the three programs of the review of December 24.
+  so were the three programs of the review of December 24 and the six of the blind trial
+  (`blind_trial/`), whose participants were agents on another model, started by the
+  author's assistant at the entrant's request, with tasks the assistant chose.

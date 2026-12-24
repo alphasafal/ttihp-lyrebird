@@ -36,6 +36,10 @@ label:  mnemonic operands    ; free-running instruction
         .org  expression     ; continue at a later address; the words in between are 0
 ```
 
+A name is a letter or `_` followed by letters, digits and `_`; any such name can be a label
+or a constant. `assemble()` returns the words and a dictionary of the names, so a script can
+find a variable by its label.
+
 The memory is in two pages of 256 words. `jmp`, `call` and `djnz` reach any address;
 the conditional branches (`jz`, `jnz`, `jhi`, `jlo`, `jc`, `jnc`) reach only the page they
 are in, and the assembler refuses one that would leave it (use the opposite condition
@@ -51,7 +55,7 @@ around a `jmp`).
 |---|---|---|---|
 | `nop` | nothing | 0 | `[10:8]=0` |
 | `halt` | stop this engine (host restarts it) | 0 | `[10:8]=1` |
-| `thalf` | `T = PERIOD / 2` (re-phase: next tick in half a bit) | 0 | `[10:8]=2` |
+| `thalf` | `T = PERIOD / 2` (re-phase: next tick in half a bit, whatever was left of the running period: it replaces, it does not add) | 0 | `[10:8]=2` |
 | `tld r` | `T = r` | 0 | `[10:8]=3, [1:0]=r` |
 | `pld r` | `PERIOD = r` | 0 | `[10:8]=4, [1:0]=r` |
 | `trd r` | `r = T` (measure time) | 0 | `[10:8]=5, [1:0]=r` |
@@ -92,7 +96,7 @@ around a `jmp`).
 | `sho r, msb\|lsb, k [, w16][, ns][, set\|clr\|tgl j]` | shift one bit of `r` out to slot k | 11 | below |
 | `shi r, msb\|lsb, k [, w16][, ns][, set\|clr\|tgl j]` | shift input slot k into `r` | 12 | below |
 | `tst k` | `C` = input slot k (a `shi` with `ns`) | 12 | |
-| `pull r [, nb]` | `r` = next byte from the host; blocks unless `nb` | 13 | `[10]=0, [9:8]=r, [1]=0, [0]=nb` |
+| `pull r [, nb]` | `r` = next byte from the host, 0 to 255 (the high byte of `r` is cleared); blocks unless `nb` | 13 | `[10]=0, [9:8]=r, [1]=0, [0]=nb` |
 | `take r [, nb]` | `r` = next byte the engine before this one pushed; blocks unless `nb` | 13 | `[10]=0, [9:8]=r, [1]=1, [0]=nb` |
 | `push r [, nb]` | put the low byte of `r` in the output FIFO; blocks unless `nb` | 13 | `[10]=1, [9:8]=r, [0]=nb` |
 | `clrf n` / `setf n` / `tglf n` | clear / set / toggle shared flag n (0..7) | 14 | `[9:8]=0/1/2, [2:0]=n` |
@@ -181,7 +185,10 @@ Operand bits: `[10]` direction (1 = msb first), `[9:8]` register, `[7]` w16, `[6
 * `sho` puts one bit of `r` on output slot k and shifts `r` by one. `lsb`: the bit is `r[0]`
   and `r` shifts right. `msb`: the bit is `r[7]` (or `r[15]` with `w16`) and `r` shifts left.
 * `shi` shifts input slot k into `r`. `msb`: `r` shifts left, the bit enters at bit 0. `lsb`:
-  the low byte shifts right and the bit enters at bit 7 (with `w16`: all 16 bits, at bit 15).
+  the low byte shifts right and the bit enters at bit 7, the high byte staying as it is
+  (with `w16`: all 16 bits, at bit 15).
+* `sho` and `shi ..., msb` always shift all 16 bits of `r`; `w16` only chooses which bit
+  `sho ..., msb` puts out. So `sho r, lsb` sends two bytes from one word, the low one first.
 * `ns` = no shift: only drive the pin (`sho`) or only sample into `C` (`shi`).
 * The side action changes a second output slot on the same clock: this is how a clock edge
   and a data bit are produced together.
@@ -231,8 +238,8 @@ Behaviour the sections above leave open. The golden model defines it and the RTL
 
 ## Easy to get wrong
 
-Found by someone who wrote three programs from this document alone (the review of December
-24); none of it was said here before.
+Found by those who wrote programs from this document alone (a reviewer on December 24, and
+the three participants of the trial in `blind_trial/`); none of it was said here before.
 
 * **Addresses above 127.** `addi r, n` takes -128..127, so `addi r1, table` fails to assemble
   once the table is past word 127. Load the address (`ldi r, table` up to 255, `ldw` beyond)
@@ -269,6 +276,16 @@ Found by someone who wrote three programs from this document alone (the review o
   waits ("inputs: ... may change every N clocks"); keep the input slower than that. Where a
   loop or a pinned instruction on the way leaves no such bound, it prints the least the
   program is away instead: an edge that comes sooner than that is certainly lost.
+  The remedy, where the protocol allows it, is to wait for the level and not for the edge:
+  `wait in0.lo` still finds a start bit that began while the program was busy, `wait
+  in0.fall` does not.
+* **`thalf` replaces, it does not add.** It sets the timer to half a period from now,
+  whatever was left of the running one. Half a bit more *after* a full one is `@ nop` and
+  then `thalf`, not `thalf` alone.
+* **`pull` clears the high byte** of its register: what you kept there is gone.
+* **Long times.** One tick is at most 65,536 engine clocks. Count ticks in a loop of `@ nop`
+  and `djnz` (it keeps the grid and the LATE check), or slow the engine down with the
+  prescaler.
 
 ## What blocks, and for how long
 
@@ -310,16 +327,17 @@ bit:  @ sho   r0, lsb, 0      ; one data bit per tick
 UART receiver with mid-bit sampling and an overrun flag (16 words): see `fw/uart_rx.s`.
 SPI controller in all four modes (14 and 12 words): `fw/spi_cpha0.s`, `fw/spi_cpha1.s`.
 Bidirectional pin turnaround (17 words): `fw/turnaround.s`.
-I2C controller with clock stretching (62 words): `fw/i2c_ctrl.s`.
+I2C controller with clock stretching (63 words): `fw/i2c_ctrl.s`.
 SPI target (20 words), I2C target (55), 1-Wire controller (34), WS2812 LED driver (8), PS/2
 receiver (23), Manchester transmitter (10) and clock-recovering receiver (34):
 `fw/spi_target.s`, `fw/i2c_target.s`, `fw/onewire.s`, `fw/ws2812.s`, `fw/ps2_rx.s`,
 `fw/manchester_tx.s`, `fw/manchester_rx.s`.
-A low-speed USB keyboard on all four engines (73 + 487 + 63 + 21 words): `fw/usb_rx.s`,
+A low-speed USB keyboard on all four engines (75 + 510 + 63 + 21 words): `fw/usb_rx.s`,
 `fw/usb_dev.s`, `fw/usb_tx.s`, `fw/usb_crc.s`. A 10BASE-T transmitter on two (129 words):
 `fw/eth_tx.s`. A Serial Wire Debug host (128 words): `fw/swd.s`. A JTAG host (12 words):
 `fw/jtag.s`. A CAN receiver that
-acknowledges, on three engines running one image (192 words): `fw/can_rx.s`.
+acknowledges, on three engines running one image (200 words): `fw/can_rx.s`. A program
+that records a wire and plays it back (24 words): `fw/mimic.s`.
 
 CRC-16 (USB polynomial, reflected 0xA001) over the bits being shifted in, one instruction per
 bit on top of the receive loop:

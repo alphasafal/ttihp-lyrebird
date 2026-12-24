@@ -1099,6 +1099,75 @@ def test_assembler_says_how_fast_inputs_may_change():
     for name in ("i2c_target", "ps2_rx", "two_line_rx", "usb_rx", "manchester_rx", "can_rx"):
         assert input_reach(assemble(FW(name))[0]), name                 # each of them waits on inputs, and gets a figure
 
+def test_assembler_follows_a_return_to_its_own_call():
+    """Found in the blind trial of December 24. The deadline analysis took a ret to go back
+    behind every call of the program, so a subroutine called from two places looked like a
+    loop and the answer was "cannot bound"; and a loop that only a blocking pull can follow
+    was reported although no pinned instruction can be late after it."""
+    from lyre.asm import listing
+    two = "a: pull r0\n call q\n call q\n @ set 0\n call p\n jmp a\np: @ nop\n ret\nq: nop\n nop\n nop\n nop\n ret"
+    assert min_period(assemble(two)[0]) == (1, 3)                    # '@' at 3, call, '@' at 6
+    assert min_period(assemble(two)[0], through_fifo=True) == (15, 6)    # round the loop when the FIFO is ready
+    # the same subroutine behind two calls with different code after them: the longer way counts
+    assert min_period(assemble("a: @ set 0\n call p\n nop\n nop\n nop\n @ clr 0\n call p\n @ tgl 0\n jmp a\np: @ nop\n ret")[0]) == (4, 9)
+    # a loop that leads only to a blocking pull ends the chain; one that an '@' follows cannot be bounded
+    assert min_period(assemble("a: pull r0\n @ set 0\n ldi r1, 9\nq: djnz r1, q\n jmp a")[0]) == (0, None)
+    assert min_period(assemble("a: @ set 0\n ldi r1, 9\nq: djnz r1, q\n @ clr 0\n jmp a")[0])[0] is None
+    # the bound for fw/swd.s came down from 9 to 8 with this, and 8 is exact: never late at 8, late at 7
+    assert min_period(assemble(FW("swd"))[0]) == (8, 120)
+    for period, late in ((8, 0), (7, 1)):
+        b, tgt = swd_bench(period)
+        b.push(0, 0)
+        b.until(lambda: b.chip.u[0].rx)
+        b.pop(0)
+        assert swd(b, 0, 1, 0x0) == (1, 0x2BA01477, 0)
+        assert swd(b, 0, 0, 0x4, 0x50000000) == (1, None, 0) and swd(b, 0, 1, 0x4) == (1, 0xF0000000, 0)
+        b.tick(200)
+        assert b.chip.u[0].late == late and not tgt.errors, period
+    # the listing shows where a conditional branch goes, not the eight bits it holds
+    assert listing(assemble(" nop\nl: nop\n jnc l")[0]).splitlines()[2].split(None, 2)[2] == "jlo c, 1"
+    assert "jz r0, 261" in listing(assemble(" .org 256\n" + " nop\n" * 5 + "t: nop\n jz r0, t")[0])
+
+def test_assembler_figures_for_inputs_hold_on_the_model():
+    """What tools/lyre-as prints about inputs, checked where it can be: while the CAN, USB
+    and SPI target tests run, the clocks of the instructions an engine executes between the
+    end of one wait and the end of the next are counted. They are never more than the figure
+    the assembler gives for that wait, never fewer than its floor, and the figure is reached
+    exactly for the waits listed at the end (so it is not just a generous bound)."""
+    import collections
+    from lyre import sim
+    from lyre.asm import input_reach, _clocks
+    img = {n: assemble(FW(n))[0] for n in ("can_rx", "usb_rx", "usb_crc", "spi_target")}
+    fig = {n: {a: (c, m) for a, c, hz, m in input_reach(w)} for n, w in img.items()}
+    most, bad, state, orig = collections.defaultdict(int), [], {}, sim.Chip.step
+    def step(chip, *a, **k):
+        pcs = [u.pc for u in chip.u]
+        r = orig(chip, *a, **k)
+        for e, u in enumerate(chip.u):
+            w = chip.executed[e]
+            if w is None: continue
+            st = state.setdefault((id(chip), e), [None, 0])
+            if w >> 11 & 15 != OP["WAIT"]:
+                st[1] += _clocks(w)
+                continue
+            name = next((n for n, im in img.items() if u.mem[:len(im)] == list(im)), None)
+            if st[0] and st[0][0] == name and st[0][1] in fig[name]:
+                c, m = fig[name][st[0][1]]
+                most[st[0]] = max(most[st[0]], st[1] + 1)
+                if (c is not None and st[1] + 1 > c) or (m is not None and st[1] + 1 < m): bad.append((st[0], st[1] + 1, c, m))
+            at = [p for p in (pcs[e], (pcs[e] - 1) % MEM) if u.mem[p] == w]
+            st[0], st[1] = ((name, at[0]) if name and at else None), 0
+        return r
+    sim.Chip.step = step
+    try:
+        test_can_receiver_with_acknowledge(); test_can_receiver_drops_what_is_wrong()
+        test_usb_low_speed_device_enumerates(); test_spi_target()
+    finally:
+        sim.Chip.step = orig
+    assert not bad, bad[:5]
+    for key in (("can_rx", 16), ("can_rx", 40), ("usb_rx", 18), ("usb_rx", 36), ("spi_target", 15), ("usb_crc", 12)):
+        assert most[key] == fig[key[0]][key[1]][0], (key, most[key], fig[key[0]][key[1]])
+
 class Edges:
     """Puts edges on a chip input a given number of clocks apart, and notes when an output moves."""
     def __init__(s, pin, out):

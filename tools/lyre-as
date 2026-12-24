@@ -32,8 +32,8 @@ for name in args.source:
     if not timed:
         pass
     elif bound is None:
-        print(f"; deadlines: cannot bound the path after the '@' at {at} (a loop with no '@', wait or"
-              " blocking FIFO access; loop counts are not analysed, so measure it on the model)")
+        print(f"; deadlines: cannot bound the path after the '@' at {at} (a loop with no '@', wait or blocking"
+              " FIFO access lies before the next '@'; loop counts are not analysed, so measure it on the model)")
     elif bound == 0:
         print("; deadlines: no free-running code between two '@' instructions of a chain, so no bound on PERIOD from those")
     else:

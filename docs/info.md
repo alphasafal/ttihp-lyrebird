@@ -53,7 +53,9 @@ Full documentation: `docs/architecture.md` (design and register map) and `docs/i
 The repository's `test/test.py` does exactly this in simulation, and the same for UART
 receive, SPI in all four modes, I2C in both roles, USB, Ethernet, CAN, Serial Wire Debug and
 the other protocols.
-`host/lyrebird.py` is a MicroPython driver for the demo board's RP2350.
+`host/lyrebird.py` is a MicroPython driver for the demo board's RP2350, and
+`docs/bringup.md` gives the order for a first chip: clock, a test of the four memories, a
+self-test in which one engine sends UART frames to another, then the first protocols.
 
 ## External hardware
 

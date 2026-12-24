@@ -12,7 +12,7 @@ The demo board's RP2350 makes the project clock from 120 MHz divided by a whole 
 
 | Divider | Clock | |
 |---|---|---|
-| 2 | 60 MHz | **too fast**: the layout's slowest corner (1.08 V, 125 C) reaches 51.5 MHz |
+| 2 | 60 MHz | **too fast**: the layout's slowest corner (1.08 V, 125 C) reaches 52.2 MHz |
 | 3 | 40 MHz | what the firmware in `fw/` is written for; the duty cycle is one third to two thirds |
 | 4, 5, 6 | 30, 24, 20 MHz | every program works; the driver takes the clock as a parameter and scales `PERIOD` |
 

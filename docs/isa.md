@@ -266,7 +266,9 @@ Found by someone who wrote three programs from this document alone (the review o
   the edge. If the program is somewhere else, the edge is gone, the next `wait` waits for
   the one after, and no flag is set: a receiver that is too slow for its input fails
   silently. `tools/lyre-as` prints, for every program, how long it can be away between two
-  waits ("inputs: ... may change every N clocks"); keep the input slower than that.
+  waits ("inputs: ... may change every N clocks"); keep the input slower than that. Where a
+  loop or a pinned instruction on the way leaves no such bound, it prints the least the
+  program is away instead: an edge that comes sooner than that is certainly lost.
 
 ## What blocks, and for how long
 

@@ -1,12 +1,14 @@
 # Tests
 
-Three entry points. See `docs/verification.md` for what each layer is for.
+The entry points. See `docs/verification.md` for what each layer is for.
 
 ```sh
 # from the repository root
-python3 test/test_model.py       # firmware on the golden model against device models (Python only)
-python3 test/test_quickstart.py  # the code blocks of fpga/README.md, host driver against the model
-python3 test/break_fw.py         # 32 broken versions of fw/can_rx.s, jtag.s and swd.s: each has to fail a test (3 minutes)
+python3 test/test_model.py       # 42 firmware tests on the golden model against device models (Python only, 7 minutes)
+python3 test/test_model.py usb   # only the tests whose name has all the words given
+python3 test/judge.py            # the sigrok project's decoders read nine programs' pins (needs sigrok-cli, 25 s)
+python3 test/test_quickstart.py  # the code blocks of fpga/README.md and docs/bringup.md, host driver against the model
+python3 test/break_fw.py         # 50 broken versions of the USB, CAN, JTAG and SWD programs: each has to fail a test (10 minutes)
 (cd test && make -B)             # the same firmware on the RTL, golden model in lock-step (needs iverilog, cocotb)
 python3 test/mutate.py           # mutation testing: plant bugs in the RTL, the suite must fail (about 2 hours)
 ```
@@ -24,7 +26,7 @@ LYRE_SEED=7 LYRE_ROUNDS=20 COCOTB_TEST_FILTER=test_random make -B   # another se
 | Test | Checks |
 |---|---|
 | `test_host_port` | ID, register and memory read-back for all four engines, also while they run |
-| `test_host_port_corner_cases` | a single step falling due during a memory read-back, also on the exact clock of the access and the clock after (the step is seen on a pin); FIFO reads abandoned part-way |
+| `test_host_port_corner_cases` | a single step falling due during a memory read-back, also on the exact clock of the access and the clock after (the step is seen on a pin, and the timer shows that it was one engine clock); FIFO reads abandoned part-way |
 | `test_uart` | TX and RX at 115200 baud and at clk/16, exact bit timing, framing error, back-to-back frames, a sender 2% off frequency, overrun |
 | `test_spi` | SPI controller, modes 0-3, against an SPI peripheral model |
 | `test_i2c` | write, repeated start, read, NAK, clock stretching, absent device; every interval on the wires within the Fast-mode minimums at 40 MHz |
@@ -36,11 +38,11 @@ LYRE_SEED=7 LYRE_ROUNDS=20 COCOTB_TEST_FILTER=test_random make -B   # another se
 | `test_pin_turnaround` | one bidirectional pin driven, released and driven again |
 | `test_host_races` | host and engines touching FIFOs, flags and PERIOD on the same clock; a host write into a full FIFO on the clock the engine takes a byte out |
 | `test_memory_calls_and_pages` | loads and stores, tables, call and return, a computed jump, both pages, broadcast loads, host reads while the engine runs, and what a host access costs the engine, measured |
-| `test_fractional_period` | the average period and every single period with a fraction |
+| `test_fractional_period` | the average period and every single period with a fraction; the longest period, which no fraction may lengthen |
 | `test_fifo_depth_and_overflow` | 16 bytes each way, the two overflow bits and how they are cleared, also on the clock a byte is dropped |
-| `test_engine_to_engine_bytes` | `take` round the ring of engines; a slow stage; the host and the next engine reading the same byte on the same clock |
+| `test_engine_to_engine_bytes` | `take` round the ring of engines; a slow stage; the host and the next engine reading the same FIFO, with the engine's request moved over every clock of the host's read: each byte goes to exactly one of them |
 | `test_ethernet_transmit` | `fw/eth_tx.s`: frames and link pulses checked by a 10BASE-T receiver model |
-| `test_usb_device` | `fw/usb_*.s`: a low-speed USB host model enumerates the chip and polls key reports |
+| `test_usb_device` | `fw/usb_*.s`: a low-speed USB host model enumerates the chip and polls key reports; a lost ACK, another device's transaction on the same hub, GET_CONFIGURATION |
 | `test_swd` | `fw/swd.s`: the chip as a debugger on a Serial Wire Debug target model |
 | `test_jtag` | `fw/jtag.s`: the chip as a JTAG host on a TAP model that checks setup and hold of TMS and TDI |
 | `test_can_receiver` | `fw/can_rx.s` on three engines: frames from a CAN node model are acknowledged in their slot and handed to the host; a wrong CRC and six equal bits are not |

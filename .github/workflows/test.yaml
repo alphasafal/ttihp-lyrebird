@@ -28,6 +28,13 @@ jobs:
           python3 test/test_model.py
           python3 test/test_quickstart.py
 
+      - name: The ten-second demonstration of the README still runs and its three scenes come out right
+        run: |
+          python3 demo.py | tee demo.out
+          test "$(grep -c 'every edge is on its clock: yes' demo.out)" = 1
+          test "$(grep -c 'the two rows are the same for all 244 clocks: yes' demo.out)" = 1
+          grep -q "key report polled from endpoint 1: DATA" demo.out
+
       - name: Broken firmware has to fail its tests
         run: python3 test/break_fw.py
 

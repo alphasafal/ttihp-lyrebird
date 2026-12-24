@@ -154,6 +154,19 @@ such wait. The assembler's "fastest tick" line means nothing for
 such a program, nor for one without any `@`. A pinned `wait` for an edge fires only if the
 edge falls on a clock where the timer is already zero; pin a level, not an edge.
 
+So "the code between two edges is free" holds for what a program sends, on its own clock.
+A program that takes its time from somebody else's edge still counts instructions in a few
+places, and those counts are constants in the program: the sample point and the
+resynchronisation of `fw/can_rx.s` (`s - 5`, `n - s - 14`, and a `PERIOD` of `n - 3` in one
+engine and `n - 1` in another) are the instructions between an edge and the `tld` that
+follows it. Change the code there and the constants change with it; the tests that measure
+the acknowledge slot to the clock notice, the assembler does not.
+
+For inputs there is no flag at all. An edge is seen only by a `wait` that is running on the
+clock of the edge, so a program that is elsewhere misses it silently. The assembler prints
+how long each program can be away between two waits (how fast its inputs may change), and
+where a loop or a pinned instruction leaves no such bound, the least it is away.
+
 ### Events
 
 `wait a, b` blocks on two events at once (pin level, pin edge, timer, FIFO state) and reports
@@ -282,7 +295,7 @@ address, and the address has to be at the memory before the next edge.
 ## Known limits
 
 * 512 words per engine for program and data together, and one level of `call`. The USB
-  device logic fills 487 of its engine's 512 words.
+  device logic fills 510 of its engine's 512 words.
 * The memory macros are IHP's and have not been used on a Tiny Tapeout shuttle before this
   one; Tiny Tapeout's own example for them says so. Their power connection follows that
   example.

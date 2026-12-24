@@ -347,9 +347,10 @@ def input_reach(words, base=0):
     fails silently when its input is too fast. For every wait that looks at an input slot this
     gives the longest stretch of instructions from that wait to the next wait of any kind.
 
-    Returns [(address, clocks, hazards)]. clocks: what the next wait waits for is seen if it
-    comes, or still lasts, that many clocks after this wait ended; None when a loop without a
-    wait makes the stretch unbounded. hazards: what can make it longer than the count: "tick" (an '@' on
+    Returns [(address, clocks, hazards, least)]. clocks: what the next wait waits for is seen
+    if it comes, or still lasts, that many clocks after this wait ended; None when a loop
+    without a wait makes the stretch unbounded. least: the shortest way from this wait to a
+    wait, in clocks: nothing that comes sooner than that is ever seen. hazards: what can make it longer than the count: "tick" (an '@' on
     the way waits for the bit clock: how long depends on PERIOD), "fifo" (a blocking
     pull/take/push on the way waits for the host or the next engine: any time at all)."""
     n, data, memo = len(words), getattr(words, "data", ()), {}
@@ -368,12 +369,24 @@ def input_reach(words, base=0):
                 h = frozenset().union(*(s[1] for s in sub)) | ({"tick"} if w >> 15 else set()) | ({"fifo"} if _fifo_blocks(w) else set())
                 memo[j] = (max(s[0] for s in sub) + _clocks(w), h)
         return memo[j]
+    def least(start):
+        todo, best = [(0, j) for j in start], {}
+        while todo:
+            d, j = min(todo)
+            todo.remove((d, j))
+            if not 0 <= j - base < n or j in data or best.get(j, d + 1) <= d: continue
+            best[j] = d
+            w = words[j - base]
+            if w >> 11 & 15 == OP["WAIT"]: return d + 1
+            todo += [(d + _clocks(w), k) for k in (_succ(j, w, rets) or [])]
+        return None
     out = []
     for i, w in enumerate(words):
         if w >> 11 & 15 == OP["WAIT"] and base + i not in data and (w >> 7 & 7 < 4 or w >> 2 & 7 < 4):
-            sub = [away(k, frozenset()) for k in _succ(base + i, w, rets)]
+            nxt = _succ(base + i, w, rets)
+            sub = [away(k, frozenset()) for k in nxt]
             c = max(s[0] for s in sub)
-            out.append((base + i, None if c == INF else c + 1, sorted(frozenset().union(*(s[1] for s in sub)))))
+            out.append((base + i, None if c == INF else c + 1, sorted(frozenset().union(*(s[1] for s in sub))), least(nxt)))
     return out
 
 def pinned_blocking(words, base=0):

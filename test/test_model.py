@@ -1089,13 +1089,88 @@ def test_assembler_says_how_fast_inputs_may_change():
     wait on an input, how long the program is away before it waits again."""
     from lyre.asm import input_reach
     w = assemble("top: wait in0.rise\n nop\n nop\n wait in1.lo\n push r0\n jmp top\nt: .word 0x4800")[0]
-    assert input_reach(w) == [(0, 3, []), (3, 3, ["fifo"])]
-    assert input_reach(assemble("a: wait in0.fall\nb: nop\n jmp b")[0]) == [(0, None, [])]      # a loop without a wait
-    assert input_reach(assemble("a: wait tick.hi\n @ tgl 0\n wait in2.hi, tick.hi\n @ tgl 0\n jmp a")[0]) == [(2, 3, ["tick"])]
+    assert input_reach(w) == [(0, 3, [], 3), (3, 3, ["fifo"], 3)]
+    assert input_reach(assemble("a: wait in0.fall\nb: nop\n jmp b")[0]) == [(0, None, [], None)]      # a loop without a wait
+    assert input_reach(assemble("a: wait tick.hi\n @ tgl 0\n wait in2.hi, tick.hi\n @ tgl 0\n jmp a")[0]) == [(2, 3, ["tick"], 3)]
     # the SPI target: the tool says 9 clocks; test_spi_target shows it working at 8 and failing at 6
-    assert max(c for _, c, _ in input_reach(assemble(FW("spi_target"))[0])) == 9
+    assert max(c for _, c, _, _ in input_reach(assemble(FW("spi_target"))[0])) == 9
+    # no bound for this one, but never under 6: test_mimic shows edges 6 apart heard and 5 apart lost
+    assert input_reach(assemble(FW("mimic"))[0]) == [(5, None, ["fifo", "tick"], 6)]
     for name in ("i2c_target", "ps2_rx", "two_line_rx", "usb_rx", "manchester_rx", "can_rx"):
         assert input_reach(assemble(FW(name))[0]), name                 # each of them waits on inputs, and gets a figure
+
+class Edges:
+    """Puts edges on a chip input a given number of clocks apart, and notes when an output moves."""
+    def __init__(s, pin, out):
+        s.pin, s.out, s.plan, s.t, s.level, s.seen, s.last = pin, out, [], 0, 1, [], None
+
+    def play(s, gaps, start=20):
+        at, s.plan = s.t + start, []
+        for g in [0] + list(gaps):
+            at += g; s.plan.append(at)
+
+    def step(s, p):
+        s.t += 1
+        if s.plan and s.t == s.plan[0]:
+            s.plan.pop(0); s.level ^= 1
+        p.put(s.pin, s.level)
+        v = p.get(s.out)
+        if s.last is not None and v != s.last: s.seen.append(s.t)
+        s.last = v
+
+def mimic(gaps, presc=0, edit=None, hear=True):
+    """Have fw/mimic.s hear edges `gaps` engine clocks apart and say them again. Returns the
+    tape as the host reads it and the clocks between the edges it said."""
+    w = Edges(("ui", 3), ("uo", 4))
+    b = Bench(w)
+    img = assemble(FW("mimic"))[0]
+    b.load(img)
+    setup(b, 0, 0, 0xFFFF, ins=(UI(3), 0, 0, 0), oinit=1, pins={4: 0}, presc=presc)
+    n = len(gaps) + 1
+    b.push(0, n); b.tick(40 * (presc + 1))
+    w.play([g * (presc + 1) for g in gaps])
+    b.until(lambda: b.chip.flags & 1, sum(gaps) * (presc + 1) + 2000)
+    tape = b.mem(0, len(img) - 1, n)
+    if edit:                                            # the tape is the host's between the two
+        b.wr(len(img), *edit(tape[1:]), space=SP_PROG)
+    w.seen = []
+    b.push(0, n)
+    b.tick(sum(gaps) * (presc + 1) * 2 + 2000)
+    return tape, [y - x for x, y in zip(w.seen, w.seen[1:])]
+
+def test_mimic_hears_a_wire_and_says_it_again():
+    """fw/mimic.s knows no protocol: it writes down when a wire moved and moves a pin at the
+    same distances. Any distances from 6 to 65,535 engine clocks come back clock for clock."""
+    rnd = random.Random(11)
+    for gaps in ([6] * 9, [65535, 6, 65535], [rnd.choice((6, 7, 8, 9, 10, 50, 333, 4000)) for _ in range(120)],
+                 [rnd.randrange(6, 3000) for _ in range(40)]):
+        tape, said = mimic(gaps)
+        assert said == gaps and tape[1:] == [65537 - g for g in gaps]
+    for presc in (1, 15):                               # slower wires: everything in engine clocks,
+        gaps = [rnd.randrange(6, 200) for _ in range(12)]   # also the memory access that is shorter there
+        assert mimic(gaps, presc)[1] == [g * (presc + 1) for g in gaps]
+    # the limit the program's header and the assembler give: edges 5 clocks apart are not all heard
+    try: mimic([5] * 5); assert False
+    except TimeoutError: pass
+    # the host may change the tape before it is played: the same edges at half the speed
+    assert mimic([20, 9, 31], edit=lambda t: [65537 - 2 * (65537 - x) for x in t])[1] == [40, 18, 62]
+    # a UART frame it was never told about: recorded from a sender, said again, read by the UART monitor
+    div, data = 16, [0x55, 0xA7, 0x00, 0xFF]
+    bits = [1] + [x for d in data for x in [0] + [d >> i & 1 for i in range(8)] + [1]]
+    gaps, run = [], 0
+    for x, y in zip(bits, bits[1:]):
+        run += div
+        if x != y: gaps.append(run); run = 0
+    mon = UartMon(("uo", 4), div)
+    w = Edges(("ui", 3), ("uo", 4))
+    b = Bench(w, mon)
+    img = assemble(FW("mimic"))[0]
+    b.load(img)
+    setup(b, 0, 0, 0xFFFF, ins=(UI(3), 0, 0, 0), oinit=1, pins={4: 0})
+    b.push(0, len(gaps)); b.tick(40)
+    w.play(gaps[1:]); b.until(lambda: b.chip.flags & 1)
+    b.push(0, len(gaps)); b.tick(sum(gaps) + 400)
+    assert mon.bytes == data and mon.exact and not mon.errors
 
 if __name__ == "__main__":                       # python3 test/test_model.py [words]: the tests whose name has all the words
     for k, v in list(globals().items()):

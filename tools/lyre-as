@@ -44,7 +44,7 @@ for name in args.source:
     for a in pinned_blocking(words, base=len(image)):
         print(f"; deadlines: the '@' at {a} also waits for the outside world: it is late if that is not ready at its tick")
     reach = input_reach(words, base=len(image))
-    known = [(c, a) for a, c, hz in reach if c is not None]
+    known = [(c, a) for a, c, hz, _ in reach if c is not None]
     if known:
         c, a = max(known)
         print(f"; inputs: between two waits this program is away for at most {c} clocks (after the wait at {a}). An edge that"
@@ -54,9 +54,14 @@ for name in args.source:
                        ("tick", "an '@' on the way waits for the bit clock: the program is away for longer, by up to PERIOD"),
                        ("fifo", "a blocking pull/take/push on the way waits for the host or the next engine: for that long"
                                 " the inputs are not looked at")):
-        at = [str(a) for a, c, hz in reach if (c is None if what is None else what in hz)]
+        at = [str(a) for a, c, hz, _ in reach if (c is None if what is None else what in hz)]
         if at:
             print(f"; inputs: after the wait{'s' * (len(at) > 1)} at {', '.join(at)} {text}")
+    floor = [(m, a) for a, c, hz, m in reach if m is not None and c is None]
+    if floor:
+        m, a = min(floor)
+        print(f"; inputs: where no bound can be given there is still a floor: after the wait at {a} the next wait is at least {m} clocks"
+              f" away, and an edge that comes sooner is not seen")
     image += words
 print(f"; total {len(image)} of {MEM} words")
 if args.output:

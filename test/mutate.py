@@ -41,7 +41,10 @@ MUTANTS = [
     (E, "if (~hold) prev <= src;", "if (~hold) prev <= src & 8'hEF;", "edge history loses the tick source"),
     (E, "if (p_we) p <= p_wd;\n      else if (p_ld) p <= b;", "if (p_ld) p <= b;\n      else if (p_we) p <= p_wd;", "pld beats a host write to PERIOD"),
     (F, "assign nf    = ~n[LG];", "assign nf    = 1'b1;", "fifo never full"),
-    (F, "if (do_pop) rp <= rp + 1'b1;", "if (pop) rp <= rp + 1'b1;", "pop moves the pointer when empty", "test_engine_to_engine_bytes"),
+    (F, "if (do_pop) rp <= rp + 1'b1;", "if (pop) rp <= rp + 1'b1;", "pop moves the pointer when empty", "test_engine_to_engine_bytes",
+     "no longer observable: since the FIFO read was repaired on December 24 nothing in the chip pops an empty FIFO. An engine removes a"
+     " byte only when it sees one, and the host only a byte it was shown and that was kept for it; both are proved (formal/fv_engine.v,"
+     " formal/fv_fifo_read.v, where this same change is rejected because the engine there is cut out and free to pop)"),
     (U, "if (halt) run <= 1'b0;", "", "halt does not stop the engine"),
     (U, ".pop((pop & (ra == 4'd6)) | dn_pop)", ".pop(pop | dn_pop)", "any register read pops the fifo"),
     (U, ".clr_late(w_ctrl & wd[3])", ".clr_late(w_ctrl)", "every control write clears late"),

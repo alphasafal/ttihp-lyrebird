@@ -27,11 +27,13 @@ python3 test/judge.py                # decoders nobody here wrote (sigrok) read 
 sh formal/run.sh host                # one of the proofs, with 19 wrong designs it must reject; 2 min, needs yosys, yosys-abc and z3
 ```
 
-To write a protocol: `docs/isa.md` is the whole instruction set in one file, `fw/` has 24
-programs to start from, and `after_freeze/` has eleven more that a reviewer wrote from the
-documents alone. A new program is tested the way the others are: against a model of the
-device at the other end of the wire (`tools/lyre/models.py`, `test/test_model.py`), then on
-the RTL with the golden model in lock-step (`test/test.py`).
+To write a protocol: `docs/first-protocol.md` takes you from an empty file to a waveform
+that somebody else's decoder reads, with two examples that run in a second each
+(`examples/`). `docs/isa.md` is the whole instruction set in one file, `fw/` has 24 programs
+to start from, and `after_freeze/` has eleven more that a reviewer wrote from the documents
+alone. A new program is tested the way the others are: against a model of the device at the
+other end of the wire (`tools/lyre/models.py`, `test/test_model.py`), then on the RTL with
+the golden model in lock-step (`test/test.py`).
 
 What has been checked, by what, and what has not: `docs/verification.md`. Nothing here has
 run on hardware yet: every result on this page is from simulation or from the layout flow.
@@ -203,7 +205,7 @@ golden model and on the RTL. Rates are for a 40 MHz chip clock; the tests count 
 
 | | |
 |---|---|
-| Layout | **the hardware in this repository passes the Tiny Tapeout flow**: [run 16](https://github.com/alphasafal/ttihp-lyrebird/actions/runs/51537145340) built commit `347c953`, and nothing under `src/` or in `info.yaml` has changed since. 8x4 tiles, four SRAM macros, 25,010 cells; routing ends with 0 violations; no setup or hold violation at any corner for the 40 MHz target (52 MHz at the slow corner, 83 MHz typical); power grid connected, LVS matches; **no antenna violation**, and a step of our own now stops a run that has one. Pins over a slew or capacitance limit remain and are listed; the slowest edges arrive at the memories' data inputs, where the hold and setup checks were then shown to have room to spare without leaning on the macro's tables beyond their range (`docs/verification.md`, "Layout runs") |
+| Layout | **the hardware in this repository passes the Tiny Tapeout flow**: [run 16](https://github.com/alphasafal/ttihp-lyrebird/actions/runs/51537145340) built commit `347c953`, [run 17](https://github.com/alphasafal/ttihp-lyrebird/actions/runs/51558939919) on `main` repeated it figure for figure, and nothing under `src/` or in `info.yaml` has changed since. 8x4 tiles, four SRAM macros, 25,010 cells; routing ends with 0 violations; no setup or hold violation at any corner for the 40 MHz target (52 MHz at the slow corner, 83 MHz typical); power grid connected, LVS matches; **no antenna violation**, and a step of our own now stops a run that has one. Pins over a slew or capacitance limit remain and are listed; the slowest edges arrive at the memories' data inputs, where the hold and setup checks were then shown to have room to spare without leaning on the macro's tables beyond their range (`docs/verification.md`, "Layout runs") |
 | Precheck | passed |
 | Gate level | the cocotb suite on the hardened netlist of that run, with the foundry's cell models and IHP's model of the memory: 30 of 30 tests pass. Three of them compare the RTL with the golden model through internal signals and return at once on a netlist, so 27 exercise it. The simulation is functional: it has no delays |
 | FPGA | builds for a Tang Nano 20K (42% of its logic, timing met at its 27 MHz; 44% and timing met at 40.5 MHz from its PLL), with a guide for first demos (`fpga/README.md`) and a bring-up plan for the silicon (`docs/bringup.md`). **Not yet run on a board** |
@@ -288,6 +290,7 @@ sh syn/run.sh <sg13cmos5l typ .lib> 7 4       # area estimate (needs yosys and t
 | Path | What |
 |---|---|
 | `docs/architecture.md` | the design, the host port, the register map, known limits |
+| `docs/first-protocol.md`, `examples/` | how to write a program and try it on the model, step by step |
 | `docs/isa.md` | instruction set and assembler reference |
 | `docs/protocols.md` | the USB device, the Ethernet transmitter and the CAN receiver in detail |
 | `demo.py` | three scenes on the golden model in ten seconds |

@@ -43,6 +43,11 @@ jobs:
           sudo apt-get install -y sigrok-cli
           python3 test/judge.py
 
+      - name: The two examples of docs/first-protocol.md run
+        run: |
+          python3 examples/first.py
+          python3 examples/second.py
+
       - name: Protocols written after the hardware freeze (golden model)
         run: python3 after_freeze/check.py
 

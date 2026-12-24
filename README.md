@@ -81,9 +81,9 @@ built `main`.
 
 | Check | Result (runs 13 to 15, December 23 and 24) |
 |---|---|
-| GDS | passed each time: 8x4 tiles, four SRAM macros and about 24,600 cells; detailed routing ends with 0 violations; no setup or hold violation at any corner for the 40 MHz target; power grid connected with nothing shorted, LVS matches, no antenna violation left |
+| GDS | passed each time: 8x4 tiles, four SRAM macros and about 24,600 cells; detailed routing ends with 0 violations; no setup or hold violation at any corner for the 40 MHz target; power grid connected with nothing shorted, LVS matches. **Antennas: clean in run 13 only.** Runs 14 and 15 end with three nets in the final antenna check, two of them over the limit (3.5 and 2.0 times); the flow reports that and does not stop |
 | Precheck | passed each time |
-| Gate-level test on the hardened netlist | passed each time: the cocotb suite on the netlist, with the foundry's cell models and IHP's model of the memory. 27 tests in run 13, 29 in run 14 (SWD, the CAN receiver and four same-clock cases added), 30 in run 15 (JTAG added): all the RTL tests there are |
+| Gate-level test on the hardened netlist | passed each time: the cocotb suite on the netlist, with the foundry's cell models and IHP's model of the memory. 27 tests in run 13, 29 in run 14 (SWD, the CAN receiver and four same-clock cases added), 30 in run 15 (JTAG added). Three of those tests compare the RTL with the golden model through internal signals and return at once on a netlist, so 24, 26 and 27 tests really exercise it. The simulation is functional: it has no delays |
 
 Between runs 13 and 14 the Tiny Tapeout action moved from LibreLane 3.1.0rc1 to the 3.1.0
 release. The hardware passes under both, and runs 14 and 15, made with the same tools, agree
@@ -95,9 +95,16 @@ The second took five layout runs: one did not route, three routed and were stopp
 flow's power grid check, and the fifth passed, as have the two repeats since. What each run showed is in
 `docs/verification.md`, "Layout runs".
 
-**Not yet on hardware**: no FPGA board and no silicon has run this design, and **the second
-version has not been reviewed by anyone but its author** (the first had three rounds of
-adversarial review). See `docs/ROADMAP.md`.
+**Not yet on hardware**: no FPGA board and no silicon has run this design.
+
+**Reviewed on December 24, and found wanting in places.** Five independent reviewers, each
+told to find reasons not to select this entry, found two bugs in the hardware (both in
+corners: a period of 65,535 clocks with a fraction, and a FIFO read by the host and by the
+next engine at once), a hole in the timing proof, errors in the USB, CAN, I2C and SWD
+programs that the tests share with the device models, defects in the assembler, and two
+wrong statements on this page (the antenna result and the gate-level count above, now
+corrected). None of it is fixed yet except the statements. The list is in
+`docs/verification.md`, "Review of December 24". See also `docs/ROADMAP.md`.
 
 | | |
 |---|---|
@@ -106,14 +113,16 @@ adversarial review). See `docs/ROADMAP.md`.
 | Stretch goals | **Low-speed USB: a complete device** in simulation, enumerated by a host model. **10 Mbit Ethernet: transmit only.** Neither has met real hardware. See "Low-speed USB" and "10BASE-T" |
 | Written for the first version after its freeze | 11 more programs by a reviewer who was given the documents and not the authors' help, on the golden model: CAN transmit with arbitration, LIN with automatic baud rate, JTAG, DHT22, I2S, an 8-bit parallel bus and others; see `after_freeze/`. They run unchanged on this version |
 | Four at once | four engines on four different programs: UART TX + UART RX + SPI controller + I2C controller; WS2812 + 1-Wire + SPI target + PS/2 |
-| Tests | 36 firmware tests on the golden model against device models; 30 RTL tests with the golden model in lock-step on every clock (about 2.7 million clocks a run); 217 coverage bins; 88 bugs planted in the RTL (87 caught, none missed, one that simulation cannot show) and 32 in three programs (all caught); a proof of the timing rule for every program; a proof that the Hardcaml engine is the same circuit. Results and what they do not show: `docs/verification.md` |
+| Tests | 36 firmware tests on the golden model against device models; 30 RTL tests with the golden model in lock-step on every clock (about 2.7 million clocks a run); 217 coverage bins; 88 bugs planted in the RTL (87 caught, none missed, one that simulation cannot show) and 32 in three programs (all caught); a proof of the timing rule for every program (the review found a corner it misses); a proof that the Hardcaml engine, one module of four, is the same circuit as the Verilog engine. Results and what they do not show: `docs/verification.md` |
 | On an FPGA | builds for a Tang Nano 20K: 44% of its logic, timing met at the board's 27 MHz and at 40.5 MHz from its PLL (27 clocks per USB bit), with a guide for first demos including the USB keyboard; not yet run on a board |
 | Size | 2,208 flip-flops; after layout 24,633 cells, 0.37 mm2 of standard cells and 0.18 mm2 of memory macros in a 1.21 mm2 core |
 | Speed | 40 MHz target, met at every corner after layout. The post-layout maximum is 51.5 MHz at the slow corner (1.08 V, 125 C) and 82 MHz at the typical corner (1.2 V, 25 C) |
 
 ## Protocols
 
-Every one of these is a program for the same four engines; none needed a hardware change.
+Every one of these is a program for the same four engines of this chip. (The first version of
+the hardware could hold neither the USB device nor the Ethernet transmitter; that is why
+this second version exists.)
 Each is tested against a separate model of the device on the other end of the wire, in
 simulation (golden model and RTL); none has been tried with a real device yet. Rates are for
 a 40 MHz chip clock; the tests count in clocks.
@@ -290,7 +299,7 @@ sh syn/run.sh <sg13cmos5l typ .lib> 7 4       # area estimate (needs yosys and t
 | `fw/` | protocol firmware |
 | `test/` | cocotb tests, model-only tests, mutation testing |
 | `formal/` | proofs |
-| `hardcaml/` | the engine written again in Hardcaml, with a proof that it is the same circuit |
+| `hardcaml/` | the engine (one module of four, a third of the RTL) written again in Hardcaml, with a proof that it is the same circuit as the Verilog engine. The Verilog is what is fabricated |
 | `after_freeze/` | protocols written for the first version after its hardware was frozen, from the documents alone |
 | `fpga/` | Lyrebird on a Tang Nano 20K FPGA board: wrapper, pins, build, first demos |
 | `host/lyrebird.py` | MicroPython driver for the Tiny Tapeout demo board: load, run, FIFOs, the USB keyboard, the CAN receiver (not yet tried on hardware) |

@@ -64,8 +64,9 @@ and by mutants rather than by comparison; the contents of the memories are not c
 by word, so a wrong word shows only when an engine executes or loads it or the host reads it
 back; and the clocks while reset is held are not compared.
 
-So every protocol test is also an equivalence test, and a protocol test cannot pass by
-accident of timing: the model would have to make the same mistake on the same clock.
+So every protocol test is also an equivalence test. It is no more than that. The model was
+written beside the RTL by the same author, and where both make the same mistake lock-step
+stays green: the review of December 24 found four such cases (below).
 
 The last test loads random programs into all four engines (legal encodings with random
 operands, and 8% arbitrary bit patterns), with random pin activity, random host FIFO traffic,
@@ -206,7 +207,7 @@ OCaml 5.2 with Hardcaml 0.17.
 | FPGA build (Tang Nano 20K) | the unchanged RTL builds with the open-source Gowin flow, the memories as block RAM: 9,081 of 20,736 LUT4 (43%), 1,288 flip-flops, 4 block RAMs; timing met at 27 MHz (maximum 42.8 MHz). With the PLL: 9,150 LUT4, timing met at 40.5 MHz (maximum 41.4 MHz). Not yet run on a board |
 | Layout | runs 13, 14 and 15 passed: see "Layout runs" |
 | Precheck | passed for all three |
-| Gate level | run 13: the suite of that commit, 27 of 27 tests, on the netlist with the foundry's cell models and IHP's memory model (25 minutes). Run 14: the 29 tests that existed by then, among them SWD, the CAN receiver and the four same-clock cases that mutation testing asked for: 29 of 29 (36 minutes). Run 15, on `main`: all 30 RTL tests, the JTAG host among them: 30 of 30 (31 minutes) |
+| Gate level | run 13: the suite of that commit, 27 of 27 tests, on the netlist with the foundry's cell models and IHP's memory model (25 minutes). Run 14: the 29 tests that existed by then, among them SWD, the CAN receiver and the four same-clock cases that mutation testing asked for: 29 of 29 (36 minutes). Run 15, on `main`: all 30 RTL tests, the JTAG host among them: 30 of 30 (31 minutes). Three of the tests (`test_readback_all` and the two lock-step tests) need the RTL's internal signals and return at once on a netlist, so 24, 26 and 27 tests exercise it in the three runs. The simulation is functional, without delays: it says nothing about timing |
 
 ### What mutation testing changed
 
@@ -263,8 +264,8 @@ Run numbers count layout attempts; GitHub's run numbers are given for the second
 | 11 (51392540663, `374194b`, 53 min) | as 10, placement density 34%, two global-routing cells kept clear around each macro | Routed: 0 violations after 9 iterations. 51.5 MHz. **Stopped in the IR drop report**, the same way. |
 | 12 (51392548477, `db5e67d`, 60 min) | the floorplan of run 9 with the stripes and routing settings of run 10 | Routed: 0 violations after 12 iterations. 49.8 MHz. **Stopped in the IR drop report**, the same way. |
 | 13 (51406643181, `5e549cc`, 54 min) | as 11, with the macro abstract of `src/macro` (below) and three passes of antenna repair | **Passed.** Routing: 0 violations after 9 iterations and after each of the three antenna passes (148, 38 and 9 diodes); no antenna violation left. No setup or hold violation at any corner: 51.5 MHz at the slow corner, 82.4 MHz typical. Power grid: every shape connected on both nets, nothing shorted; worst IR drop 0.25 mV at 9.96 mW. LVS: the circuits match. Precheck passed. Gate-level test: 27 of 27. |
-| 14 (51435318735, `d037611`, 89 min) | the sources of run 13 built again, started by hand so that the tests written after run 13 run on a netlist | **Passed.** The first routing pass repeats run 13 iteration for iteration; the antenna passes differ a little and also end with 0 violations. 51.6 MHz at the slow corner. Power grid, LVS and antenna check as in run 13. Precheck passed. Gate-level test: 29 of 29. |
-| 15 (51458705720, `ad6aac4` on `main`, 87 min) | the same sources once more, started by the push that made the second version `main`; the documents and the JTAG test were new | **Passed.** The log repeats run 14 in every figure: each routing iteration, the three corner frequencies (51.6 MHz slow, 82.4 MHz typical, 128.1 MHz fast), IR drop, power. Precheck passed. Gate-level test: 30 of 30. |
+| 14 (51435318735, `d037611`, 89 min) | the sources of run 13 built again, started by hand so that the tests written after run 13 run on a netlist | **Passed.** The first routing pass repeats run 13 iteration for iteration; the antenna passes differ a little and also end with 0 routing violations. 51.6 MHz at the slow corner. Power grid and LVS as in run 13. **The final antenna check lists three nets, two of them over the limit** (709 and 393 against 200, on Metal3); the flow reports "Antenna Failed" and carries on. Precheck passed (it runs no antenna rule). Gate-level test: 29 of 29. |
+| 15 (51458705720, `ad6aac4` on `main`, 87 min) | the same sources once more, started by the push that made the second version `main`; the documents and the JTAG test were new | **Passed.** The log repeats run 14 in every figure: each routing iteration, the three corner frequencies (51.6 MHz slow, 82.4 MHz typical, 128.1 MHz fast), IR drop, power, and the same three antenna entries. Precheck passed. Gate-level test: 30 of 30. |
 
 Runs 9 to 13 were made with LibreLane 3.1.0rc1. Between run 13 and run 14 the Tiny Tapeout
 action moved to the 3.1.0 release and a new tool image; runs 14 and 15 used those.
@@ -304,15 +305,22 @@ What the logs show, and what they do not.
   13), 0.37 mm2 of standard cells and 0.18 mm2 of memory macros in a core of 1.21 mm2. The
   first version had 3,273 flip-flops and 0.49 mm2 of cells for a quarter of one of these
   memories.
-* **Antennas.** The check after routing lists no violation; the first version's signed-off
-  layout had eleven nets over the limit.
-* **Max-slew and max-capacitance warnings** remain at every corner, as in every run of both
-  versions; they have not been examined one by one.
+* **Antennas.** Run 13 ended with none. Runs 14 and 15, made with the newer tools, end with
+  three nets in the final check, two of them over the limit by the figures the log prints
+  (3.5 and 2.0 times, on Metal3). The flow reports "Antenna Failed" and does not stop, and
+  Tiny Tapeout's precheck runs no antenna rule. This document said until December 24 that
+  the check was clean in all three runs. That was wrong: the result of run 13 was carried
+  over to the later runs without reading their logs, and an independent reviewer found it.
+  The next layout run gets more repair passes and a step that stops it on any antenna
+  violation. (The first version's signed-off layout had eleven nets over the limit.)
+* **Max-slew and max-capacitance violations** remain at every corner (94 pins at the slow
+  corner, 34 typical, 28 fast in run 15), as in every run of both versions. They have not
+  been examined one by one; the next run prints them.
 * **Repeatability.** Runs 11 and 13 (LibreLane 3.1.0rc1) share a netlist and a placement:
   the first routing pass has the same violation count in every iteration (18,900, 8,622,
   8,230, 609, 79, 21, 16, 16, 0). Runs 14 and 15 (the 3.1.0 release) repeat that pass too
   and then differ from run 13: the three antenna-repair passes take other paths to 0
-  violations, and the slow-corner limit is 51.58 MHz where run 13 had 51.46 MHz. Between
+  routing violations (and leave the antenna entries above), and the slow-corner limit is 51.58 MHz where run 13 had 51.46 MHz. Between
   themselves runs 14 and 15 agree in all 1,828 result lines of their logs (violations, wire
   lengths, slacks, corner frequencies, IR drop, cell counts), apart from the order in which
   the timing corners report. So the flow repeats itself when its tools do not change, and
@@ -354,8 +362,40 @@ memory; 4-byte FIFOs with no overflow flag; whole-clock periods; a USB device an
 "do not fit". Findings that still stand are in "What is not verified" and in
 `docs/ROADMAP.md`.
 
-**The second version has not been reviewed by anyone but its author.** That is the largest
-gap in this document.
+### Review of December 24 (second version, commit `f927de3`)
+
+Five reviewers, each a separate AI agent (Claude Opus 5.6) that cloned the public repository
+and was given the competition's rules, one seat on an imagined selection board, and the
+instruction to assume every claim false until checked. They did not see each other's work or
+the author's. Their verdicts: tapeout "yes, with conditions"; hardware and verification
+"borderline"; flexibility "borderline, leaning reject as presented"; protocols "credible for
+the required three, self-consistent rather than conformant for USB"; and from the reviewer
+who compared 51 public entries, "not selected today, about tenth". What they found, none of
+it fixed at the time of writing except the wrong statements:
+
+| | Finding | Where |
+|---|---|---|
+| Hardware | A period of 65,535 clocks with a fraction wraps the timer's reload value to zero: edges two clocks apart, LATE set | `src/lyre_engine.v`, the reload of `t` |
+| Hardware | When the host and the next engine both remove bytes from one FIFO, the host can return a byte the engine also took and discard the next one: it shows the head at the start of a word and removes whatever is the head at its end | `src/lyre_host.v`, `pop` |
+| Hardware, documents | A load or store costs two chip clocks, which is one engine clock, not two, when the prescaler is above 0; a single step that meets a host memory access advances the timer twice | `docs/isa.md` |
+| Proof | The timing rule is "proved" although the first finding breaks it: the monitor repeats the RTL's 16-bit expression. The property on the next address accepts either successor of a branch, so engines whose `djnz` always jumps pass it | `formal/fv_engine.v` |
+| Layout | Three antenna entries in runs 14 and 15, reported here as none; 94 slew violations nobody listed; I/O timing constrained only generically; nothing on the demo board's clock (120 MHz divided by a whole number) | above |
+| Gate level | Three of the 30 tests do nothing on a netlist; no delays | above |
+| USB | An ACK the host sends to another low-speed device on the same hub is taken as ours; the data toggle is not reset by SET_CONFIGURATION or CLEAR_FEATURE; GET_CONFIGURATION and GET_REPORT are refused and unknown requests accepted (a test asserts one of these errors); a packet whose two lines switch more than 75 ns apart is not recognised | `fw/usb_dev.s`, `fw/usb_rx.s`, `tools/lyre/usb.py` |
+| CAN | The bit clock follows any falling edge with no limit, so a 25 ns spike can lose a frame; a start of frame exactly 11 bits after an error can be missed | `fw/can_rx.s` |
+| I2C, SWD, Ethernet, PS/2 | SDA is released 25 ns after SCL falls, and data hold times are not measured by the tests; a multidrop SWD target (an RP2040) cannot be selected; the Ethernet transmitter has no carrier sense; the PS/2 receiver does not recover from a cut frame | `fw/` |
+| Assembler | `.word 1, 2, 3` emits only the 1 and `.word 70000` is cut to 16 bits, both silently; data words are analysed as code; the analysis of waits takes exponential time | `tools/lyre/asm.py` |
+| Timing analysis | 10 of the 23 programs get no bound from the assembler (7 have no pinned instruction, 3 are receivers that resynchronise), and nothing flags a receiver that cannot keep up: the SPI target returns wrong bytes at a 6-clock half period with no flag set | `fw/`, README |
+| Flexibility | No trial in which someone who has not seen the design writes protocols for the second version; no judge of the waveforms other than the author's own models | |
+| The field | The strongest other entries have run on FPGA boards against real devices and real USB hosts; one checks a program's timing on the chip and refuses to start it; another uses the same name, Lyrebird | |
+| Write-up | Too long, status before substance, no page for a judge in a hurry, no command that shows a protocol in seconds, no voice of the person who entered it | README |
+
+What held: no reviewer found a difference between the RTL and the golden model, a value
+that is unknown at power-up reaching a pin, or a fault in the edited macro abstract (one
+reviewer flattened the macro's layout independently and checked all 56 stripe positions).
+One reviewer wrote three protocols the repository does not contain from the documents alone
+(a SENT receiver, an MDIO master, and a 25-word program that records the edges of an unknown
+wire and plays them back), and all three worked on the golden model.
 
 ## What is not verified
 
@@ -436,7 +476,8 @@ The competition rules ask for this.
   led to. December 23: the second version (a memory per engine, calls, fractional periods,
   bytes between engines), the USB device, the 10BASE-T transmitter, the SWD and JTAG hosts,
   the CAN receiver, the port of the proofs, the mutants and the Hardcaml engine, and the layout
-  runs for it.
+  runs for it. December 24: a review of the second version by five agents on another
+  model (Claude Opus 5.6), started by the entrant, and the corrections it led to.
 * **Why any of it can be trusted.** Not because it reads well. The RTL was accepted only
   after it matched the model on every clock, and the tests were then attacked with planted
   bugs. Each review round of the first version still found real problems the authors' own
@@ -456,5 +497,6 @@ The competition rules ask for this.
   abstract was written for this project. The routing settings that made the layout converge
   (`GRT_LAYER_ADJUSTMENTS`, the macro halo) are the ones that entry and
   `MarcosAsh/protocol-emulator` use.
-* **What no person has done yet.** Nobody has run the design on hardware, and nobody outside
-  has written a protocol for it by hand. `after_freeze/` was written by a review agent.
+* **What no person has done yet.** Nobody has run the design on hardware, and no person
+  outside has written a protocol for it. `after_freeze/` was written by a review agent, and
+  so were the three programs of the review of December 24.

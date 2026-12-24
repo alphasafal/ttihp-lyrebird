@@ -1,6 +1,6 @@
 # Verification
 
-State of this document: results of the runs made on December 23, 2026 for the second version
+State of this document: results of the runs made on December 23 and 24, 2026 for the second version
 of the hardware (each engine with its own SRAM), with the tools named below. Re-run the
 commands to reproduce them; update the numbers whenever the RTL changes.
 
@@ -184,7 +184,7 @@ Three steps were added to the flow for the SRAM macros, all in the repository ro
 * `Project.RouteReport` prints where detailed routing left violations, and what touches
   what, so that a run that does not route explains itself in its log.
 
-## Results (December 23, 2026)
+## Results (December 23 and 24, 2026)
 
 Tools: Icarus Verilog 12.0, cocotb 2.1.0, Yosys 0.33 locally and the versions of the GitHub
 runners in CI, Z3 4.8.12 locally and 4.13.3 in CI, Verilator 5.020 (lint), Python 3.13,
@@ -204,9 +204,9 @@ OCaml 5.2 with Hardcaml 0.17.
 | Broken firmware | `test/break_fw.py`: 20 errors planted one at a time in `fw/can_rx.s` (the CRC not checked, the bit clock not moved by edges, an acknowledge three clocks late, a byte dropped when the FIFO is full, ...), 6 in `fw/jtag.s` (TDI moving as TCK rises, ...) and 6 in `fw/swd.s` (the line not released for the answer, a parity inverted, ...); each makes a model test fail |
 | Host driver against the model | `test/test_quickstart.py`: the four demos of `fpga/README.md` run literally (UART, LED, I2C, the USB keyboard at 40.5 MHz), and the driver's CAN functions against the sending node |
 | FPGA build (Tang Nano 20K) | the unchanged RTL builds with the open-source Gowin flow, the memories as block RAM: 9,081 of 20,736 LUT4 (43%), 1,288 flip-flops, 4 block RAMs; timing met at 27 MHz (maximum 42.8 MHz). With the PLL: 9,150 LUT4, timing met at 40.5 MHz (maximum 41.4 MHz). Not yet run on a board |
-| Layout | runs 13 and 14 passed: see "Layout runs" |
-| Precheck | passed for both |
-| Gate level | run 13: the suite of that commit, 27 of 27 tests, on the netlist with the foundry's cell models and IHP's memory model (25 minutes). Run 14: the 29 tests that existed by then, among them SWD, the CAN receiver and the four same-clock cases that mutation testing asked for: 29 of 29 (36 minutes). The JTAG test was written after run 14 had started and has not yet run on a netlist |
+| Layout | runs 13, 14 and 15 passed: see "Layout runs" |
+| Precheck | passed for all three |
+| Gate level | run 13: the suite of that commit, 27 of 27 tests, on the netlist with the foundry's cell models and IHP's memory model (25 minutes). Run 14: the 29 tests that existed by then, among them SWD, the CAN receiver and the four same-clock cases that mutation testing asked for: 29 of 29 (36 minutes). Run 15, on `main`: all 30 RTL tests, the JTAG host among them: 30 of 30 (31 minutes) |
 
 ### What mutation testing changed
 
@@ -254,7 +254,7 @@ coverage model has a bin that explains why.
 
 Run numbers count layout attempts; GitHub's run numbers are given for the second version.
 
-### Second version (December 23)
+### Second version (December 23 and 24)
 
 | Run | Design and settings | Result |
 |---|---|---|
@@ -264,6 +264,10 @@ Run numbers count layout attempts; GitHub's run numbers are given for the second
 | 12 (51392548477, `db5e67d`, 60 min) | the floorplan of run 9 with the stripes and routing settings of run 10 | Routed: 0 violations after 12 iterations. 49.8 MHz. **Stopped in the IR drop report**, the same way. |
 | 13 (51406643181, `5e549cc`, 54 min) | as 11, with the macro abstract of `src/macro` (below) and three passes of antenna repair | **Passed.** Routing: 0 violations after 9 iterations and after each of the three antenna passes (148, 38 and 9 diodes); no antenna violation left. No setup or hold violation at any corner: 51.5 MHz at the slow corner, 82.4 MHz typical. Power grid: every shape connected on both nets, nothing shorted; worst IR drop 0.25 mV at 9.96 mW. LVS: the circuits match. Precheck passed. Gate-level test: 27 of 27. |
 | 14 (51435318735, `d037611`, 89 min) | the sources of run 13 built again, started by hand so that the tests written after run 13 run on a netlist | **Passed.** The first routing pass repeats run 13 iteration for iteration; the antenna passes differ a little and also end with 0 violations. 51.6 MHz at the slow corner. Power grid, LVS and antenna check as in run 13. Precheck passed. Gate-level test: 29 of 29. |
+| 15 (51458705720, `ad6aac4` on `main`, 87 min) | the same sources once more, started by the push that made the second version `main`; the documents and the JTAG test were new | **Passed.** The log repeats run 14 in every figure: each routing iteration, the three corner frequencies (51.6 MHz slow, 82.4 MHz typical, 128.1 MHz fast), IR drop, power. Precheck passed. Gate-level test: 30 of 30. |
+
+Runs 9 to 13 were made with LibreLane 3.1.0rc1. Between run 13 and run 14 the Tiny Tapeout
+action moved to the 3.1.0 release and a new tool image; runs 14 and 15 used those.
 
 What the logs show, and what they do not.
 
@@ -289,27 +293,32 @@ What the logs show, and what they do not.
   run 13 reports "all shapes connected" for both supply nets three minutes into the run and
   again after routing, and LVS matches. Another entry's public notes pointed to the cause
   ("AI usage").
-* **Timing.** 40 MHz is the constraint. The slow corner (1.08 V, 125 C) allows 51.5 MHz, the
-  typical corner 82 MHz. The first version's limit was 47.5 MHz with a 128-word memory of
+* **Timing.** 40 MHz is the constraint. The slow corner (1.08 V, 125 C) allows 51.5 MHz
+  (51.6 MHz in runs 14 and 15), the typical corner 82 MHz. The first version's limit was 47.5 MHz with a 128-word memory of
   flip-flops; the SRAM's access time (6.25 ns at the slow corner) is now a quarter of the
   clock period. Neither figure includes the pads and the Tiny Tapeout multiplexer.
 * **Hold.** 2,666 hold buffers after the clock tree and none after global routing (the first
   version needed 3,623 and 3). The flow's default 0.25 ns of clock uncertainty on hold checks
   is still the reason for most of them.
-* **Size.** 2,208 flip-flops; 24,655 cells in the finished layout, 0.37 mm2 of standard cells
-  and 0.18 mm2 of memory macros in a core of 1.21 mm2. The first version had 3,273
-  flip-flops and 0.49 mm2 of cells for a quarter of one of these memories.
+* **Size.** 2,208 flip-flops; 24,633 cells in the finished layout of run 15 (24,655 in run
+  13), 0.37 mm2 of standard cells and 0.18 mm2 of memory macros in a core of 1.21 mm2. The
+  first version had 3,273 flip-flops and 0.49 mm2 of cells for a quarter of one of these
+  memories.
 * **Antennas.** The check after routing lists no violation; the first version's signed-off
   layout had eleven nets over the limit.
 * **Max-slew and max-capacitance warnings** remain at every corner, as in every run of both
   versions; they have not been examined one by one.
-* **Repeatability.** Runs 11, 13 and 14 share a netlist and a placement: the first routing
-  pass has the same violation count in every iteration (18,900, 8,622, 8,230, 609, 79, 21,
-  16, 16, 0). Runs 13 and 14 built the same sources and still differ after that: the three
-  antenna-repair passes take different paths to 0 violations, and the slow-corner limit is
-  51.46 MHz in one and 51.58 MHz in the other. So two runs of one revision do not give the
-  same layout to the last wire, and the layout that counts is the one of the final run. The
-  flow version is not pinned either (`tt-gds-action@ttihp27a` follows a branch).
+* **Repeatability.** Runs 11 and 13 (LibreLane 3.1.0rc1) share a netlist and a placement:
+  the first routing pass has the same violation count in every iteration (18,900, 8,622,
+  8,230, 609, 79, 21, 16, 16, 0). Runs 14 and 15 (the 3.1.0 release) repeat that pass too
+  and then differ from run 13: the three antenna-repair passes take other paths to 0
+  violations, and the slow-corner limit is 51.58 MHz where run 13 had 51.46 MHz. Between
+  themselves runs 14 and 15 agree in all 1,828 result lines of their logs (violations, wire
+  lengths, slacks, corner frequencies, IR drop, cell counts), apart from the order in which
+  the timing corners report. So the flow repeats itself when its tools do not change, and
+  the hardware passes under both versions; but the action follows a branch
+  (`tt-gds-action@ttihp27a`), and it changed once during this work, between two runs made
+  two hours apart. The layout that counts is the one of the last run.
 
 Sign-off counts only for the exact revision a run built. Any change under `src/` or to
 `info.yaml` needs a complete new run.

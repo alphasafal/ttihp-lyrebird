@@ -71,24 +71,28 @@ interval checked against the I2C specification's minimum by the test suite
 
 ![I2C Fast-mode transfer with measured START hold, SCL low, SCL high and STOP setup](docs/img/i2c_fast_mode.svg)
 
-## Status (December 23, 2026)
+## Status (December 24, 2026)
 
 **The hardware in this repository passes the Tiny Tapeout flow.** Layout run 13 built
-commit `5e549cc`, and nothing under `src/` or in `info.yaml` has changed since. Later runs
-are that same hardware built again, with the tests written in the meantime run on the
-netlist; [run 14](https://github.com/alphasafal/ttihp-lyrebird/actions/runs/51435318735) is
-the latest.
+commit `5e549cc`, and nothing under `src/` or in `info.yaml` has changed since. Runs 14 and
+15 are that same hardware built again, with the tests written in the meantime run on the
+netlist. [Run 15](https://github.com/alphasafal/ttihp-lyrebird/actions/runs/51458705720)
+built `main`.
 
-| Check | Result (runs 13 and 14, December 23) |
+| Check | Result (runs 13 to 15, December 23 and 24) |
 |---|---|
-| GDS | passed: 8x4 tiles, four SRAM macros and 24,655 cells; detailed routing ends with 0 violations; no setup or hold violation at any corner for the 40 MHz target; power grid connected with nothing shorted, LVS matches, no antenna violation left |
-| Precheck | passed |
-| Gate-level test on the hardened netlist | passed: the cocotb suite on the netlist, with the foundry's cell models and IHP's model of the memory. 27 tests in run 13; 29 in run 14 (SWD, the CAN receiver and four same-clock cases added). The JTAG test is newer than run 14 |
+| GDS | passed each time: 8x4 tiles, four SRAM macros and about 24,600 cells; detailed routing ends with 0 violations; no setup or hold violation at any corner for the 40 MHz target; power grid connected with nothing shorted, LVS matches, no antenna violation left |
+| Precheck | passed each time |
+| Gate-level test on the hardened netlist | passed each time: the cocotb suite on the netlist, with the foundry's cell models and IHP's model of the memory. 27 tests in run 13, 29 in run 14 (SWD, the CAN receiver and four same-clock cases added), 30 in run 15 (JTAG added): all the RTL tests there are |
+
+Between runs 13 and 14 the Tiny Tapeout action moved from LibreLane 3.1.0rc1 to the 3.1.0
+release. The hardware passes under both, and runs 14 and 15, made with the same tools, agree
+in every figure their logs give.
 
 This is the second version of the hardware. The first (128 words of flip-flop memory shared
 by the engines, 33 MHz) passed the flow on December 9 and 10 and is kept on the `v1` branch.
 The second took five layout runs: one did not route, three routed and were stopped by the
-flow's power grid check, and the fifth passed, as has the one repeat since. What each run showed is in
+flow's power grid check, and the fifth passed, as have the two repeats since. What each run showed is in
 `docs/verification.md`, "Layout runs".
 
 **Not yet on hardware**: no FPGA board and no silicon has run this design, and **the second
@@ -104,7 +108,7 @@ adversarial review). See `docs/ROADMAP.md`.
 | Four at once | four engines on four different programs: UART TX + UART RX + SPI controller + I2C controller; WS2812 + 1-Wire + SPI target + PS/2 |
 | Tests | 36 firmware tests on the golden model against device models; 30 RTL tests with the golden model in lock-step on every clock (about 2.7 million clocks a run); 217 coverage bins; 88 bugs planted in the RTL (87 caught, none missed, one that simulation cannot show) and 32 in three programs (all caught); a proof of the timing rule for every program; a proof that the Hardcaml engine is the same circuit. Results and what they do not show: `docs/verification.md` |
 | On an FPGA | builds for a Tang Nano 20K: 44% of its logic, timing met at the board's 27 MHz and at 40.5 MHz from its PLL (27 clocks per USB bit), with a guide for first demos including the USB keyboard; not yet run on a board |
-| Size | 2,208 flip-flops; after layout 24,655 cells, 0.37 mm2 of standard cells and 0.18 mm2 of memory macros in a 1.21 mm2 core |
+| Size | 2,208 flip-flops; after layout 24,633 cells, 0.37 mm2 of standard cells and 0.18 mm2 of memory macros in a 1.21 mm2 core |
 | Speed | 40 MHz target, met at every corner after layout. The post-layout maximum is 51.5 MHz at the slow corner (1.08 V, 125 C) and 82 MHz at the typical corner (1.2 V, 25 C) |
 
 ## Protocols

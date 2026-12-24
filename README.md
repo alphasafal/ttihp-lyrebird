@@ -203,7 +203,7 @@ golden model and on the RTL. Rates are for a 40 MHz chip clock; the tests count 
 
 | | |
 |---|---|
-| Layout | **the hardware in this repository passes the Tiny Tapeout flow**: [run 16](https://github.com/alphasafal/ttihp-lyrebird/actions/runs/51537145340) built commit `347c953`, and nothing under `src/` or in `info.yaml` has changed since. 8x4 tiles, four SRAM macros, 25,010 cells; routing ends with 0 violations; no setup or hold violation at any corner for the 40 MHz target (52 MHz at the slow corner, 83 MHz typical); power grid connected, LVS matches; **no antenna violation**, and a step of our own now stops a run that has one. Pins over a slew or capacitance limit remain and are listed; those at the memories' data inputs are not explained away (`docs/verification.md`, "Layout runs") |
+| Layout | **the hardware in this repository passes the Tiny Tapeout flow**: [run 16](https://github.com/alphasafal/ttihp-lyrebird/actions/runs/51537145340) built commit `347c953`, and nothing under `src/` or in `info.yaml` has changed since. 8x4 tiles, four SRAM macros, 25,010 cells; routing ends with 0 violations; no setup or hold violation at any corner for the 40 MHz target (52 MHz at the slow corner, 83 MHz typical); power grid connected, LVS matches; **no antenna violation**, and a step of our own now stops a run that has one. Pins over a slew or capacitance limit remain and are listed; the slowest edges arrive at the memories' data inputs, where the hold and setup checks were then shown to have room to spare without leaning on the macro's tables beyond their range (`docs/verification.md`, "Layout runs") |
 | Precheck | passed |
 | Gate level | the cocotb suite on the hardened netlist of that run, with the foundry's cell models and IHP's model of the memory: 30 of 30 tests pass. Three of them compare the RTL with the golden model through internal signals and return at once on a netlist, so 27 exercise it. The simulation is functional: it has no delays |
 | FPGA | builds for a Tang Nano 20K (42% of its logic, timing met at its 27 MHz; 44% and timing met at 40.5 MHz from its PLL), with a guide for first demos (`fpga/README.md`) and a bring-up plan for the silicon (`docs/bringup.md`). **Not yet run on a board** |
@@ -212,8 +212,8 @@ golden model and on the RTL. Rates are for a 40 MHz chip clock; the tests count 
 This is the second version of the hardware. The first (128 words of flip-flop memory shared
 by the engines, 33 MHz) could hold neither the USB device nor the Ethernet transmitter; it
 passed the flow and is kept on the `v1` branch. The second took eight layout runs: one did
-not route, three were stopped by the flow's power grid check, three passed with antenna
-entries that this page wrongly called clean, and the eighth is the one above
+not route, three were stopped by the flow's power grid check, three passed (two of them
+with antenna entries that this page wrongly called clean), and the eighth is the one above
 (`docs/verification.md`, "Layout runs").
 
 **Reviewed on December 24.** Five reviewers, each told to find reasons not to select this

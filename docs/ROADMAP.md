@@ -19,9 +19,11 @@ In the order they matter.
 2. **A person from outside writes one protocol** from the documents, and the time it took is
    recorded. `after_freeze/` and the three programs of the December 24 review were written
    by review agents, and nobody outside has written anything for the second version.
-3. **The slow edges at the memories' data inputs** (`docs/verification.md`, "Layout runs"):
-   find the cells that drive them, and either buffer those nets or show from the slack at
-   those pins that the hold check holds without extrapolating the macro's tables.
+3. **The slow edges at the memories' inputs** (`docs/verification.md`, "Layout runs"): the
+   data inputs are driven by unit-strength gates and get edges slower than the macro's
+   tables go. The hold and setup checks there have room to spare, so nothing is known to be
+   wrong; what is left is to name every memory pin over its limit (the address and control
+   inputs are not in the first report) and to make the flow buffer those nets.
 4. **Timing at the pins**: constraints of this design's own for inputs and outputs (the
    flow's generic ones are used), the skew between two pins of one engine (the USB pair),
    and the host port at SCK rates near the limit with a host that is not synchronous to the

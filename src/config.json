@@ -42,6 +42,9 @@
   "DRT_OPT_ITERS": 20,
   "DRT_ANTENNA_REPAIR_ITERS": 12,
 
+  "//": "Report only: what the timing analysis has for the memory macros' data inputs (src/sta_mem_pins.tcl).",
+  "STA_EXTRA_CORNER_TCL_FILE": "dir::sta_mem_pins.tcl",
+
   "//": "RUN_LINTER, LINTER_INCLUDE_PDK_MODELS - Disabling the linter is not recommended!",
   "RUN_LINTER": 1,
   "LINTER_INCLUDE_PDK_MODELS": 1,

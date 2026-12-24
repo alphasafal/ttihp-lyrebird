@@ -78,6 +78,12 @@ class SlewCapReport(Step):
                          + ", ".join(f"{n} on a {w}" for w, n in by.most_common()))
                     for pin, limit, value, slack in found[:12]:
                         info(f"  {pin:44} limit {limit:8.4f}  value {value:8.4f}  slack {slack:8.4f}")
+            for path in sorted(glob.glob(os.path.join(os.path.dirname(self.step_dir), "*-openroad-stapostpnr", "*", "mem_pins.rpt"))):
+                with open(path, encoding="utf8", errors="replace") as f:
+                    lines = [x.rstrip() for x in f.read().splitlines() if x.strip()]
+                info(f"{os.path.basename(os.path.dirname(path))}: timing at the memory macros' data inputs ({len(lines)} lines)")
+                for line in lines[:420]:
+                    info("  | " + line)
         except Exception as e:                       # a report: whatever goes wrong here must not cost the run
             warn(f"the slew and capacitance report failed ({type(e).__name__}: {e}); the run goes on")
         return {}, {}
